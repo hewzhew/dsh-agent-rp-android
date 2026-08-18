@@ -46,7 +46,7 @@ public class HarnessService extends Service {
         c = HarnessController.get(this);
         createChannel();
         c.addStateListener(stateListener);
-        startForeground(NOTIF_ID, buildNotification("DSHA运行中", "Web UI 正在后台保持运行"));
+        startForeground(NOTIF_ID, buildNotification("Agent RP 正在启动", "正在准备 DSH 与原生能力"));
         // 任务完成通知：agent 干活结束后提醒
         if (!BuildConfig.MOCK_RUNTIME) {
             taskNotifier = new TaskNotifier(this, c);
@@ -78,6 +78,7 @@ public class HarnessService extends Service {
         keepAliveRunning = true;
         keepAliveThread = new Thread(() -> {
             int fail = 0;
+            boolean reachedHttpReady = false;
             while (keepAliveRunning) {
                 try {
                     Thread.sleep(KEEPALIVE_INTERVAL_MS);
@@ -85,7 +86,17 @@ public class HarnessService extends Service {
                     break;
                 }
                 if (!keepAliveRunning) break;
-                if (isWebUp()) {
+                StartupReadiness readiness = c.captureStartupReadiness();
+                updateReadinessNotification(readiness);
+                if (readiness.isProcessAlive() && readiness.isHttpReady()) {
+                    reachedHttpReady = true;
+                    fail = 0;
+                    continue;
+                }
+                // Slow first boot remains visible for diagnostics; restarting before the first
+                // successful HTTP response destroys the evidence and can create a restart loop.
+                if ((readiness.isProcessAlive() && !reachedHttpReady)
+                        || (!readiness.isProcessAlive() && c.isBusy())) {
                     fail = 0;
                     continue;
                 }
@@ -98,6 +109,7 @@ public class HarnessService extends Service {
                 if (restarting.compareAndSet(false, true)) {
                     try {
                         android.util.Log.w("DSHA", "[保活] WebUI 连续失联，自动重启");
+                        reachedHttpReady = false;
                         c.restartWeb();
                     } catch (Throwable ignored) {
                     } finally {
@@ -118,27 +130,21 @@ public class HarnessService extends Service {
         }
     }
 
-    /** TCP 探测 127.0.0.1:<port> 是否可达（proot 与宿主共享网络栈） */
-    private boolean isWebUp() {
-        int port;
-        try {
-            port = Integer.parseInt(c.getPort());
-        } catch (Exception e) {
-            return false;
-        }
-        try (java.net.Socket s = new java.net.Socket()) {
-            s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 3000);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private void refreshNotification() {
         if (c.getError() != null && !c.getError().isEmpty()) {
             updateNotification("DSHA启动失败", c.getError());
+        } else if (c.isBusy()) {
+            updateNotification("Agent RP 正在启动", c.getStage());
         } else if (c.getMessage() != null && !c.getMessage().isEmpty()) {
-            updateNotification("DSHA运行中", "Web UI: http://127.0.0.1:" + c.getPort());
+            updateNotification("DSHA", c.getMessage());
+        }
+    }
+
+    private void updateReadinessNotification(StartupReadiness readiness) {
+        if (readiness.isReady()) {
+            updateNotification("Agent RP 已就绪", "进程、Web UI、原生能力均通过");
+        } else {
+            updateNotification("Agent RP 正在启动", readiness.describe());
         }
     }
 

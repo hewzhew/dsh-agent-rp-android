@@ -38,6 +38,15 @@ $env:ANDROID_HOME = "<Android SDK>"
 
 `preBuild` 会自动运行 `verifyRuntimePolicy`，检查 loopback 绑定、禁止的旧桥接代码以及内置 Agent RP 摘要。
 
+Agent RP 日常开发使用独立的 `dev` 应用，直接连接电脑上的 DSH 和本地 `dsh-agent-rp` 源码，不启动 PRoot。先在一个终端启动开发服务，再在另一个终端安装或更新开发 APK：
+
+```powershell
+.\scripts\start-agent-rp-dev.ps1
+.\scripts\install-agent-rp-dev.ps1
+```
+
+开发版的包名带 `.dev` 后缀，脚本只使用 `adb install -r` 和 USB reverse，不会卸载应用或清除真实版数据。
+
 若已启动 x86_64 Android 模拟器，可以构建并验收不含 PRoot 的 mock flavor：
 
 ```powershell

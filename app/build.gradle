@@ -19,15 +19,28 @@ android {
         real {
             dimension 'runtime'
             buildConfigField 'boolean', 'MOCK_RUNTIME', 'false'
+            buildConfigField 'String', 'RUNTIME_MODE', '"embedded"'
+            buildConfigField 'int', 'DEV_SERVER_PORT', '0'
             ndk {
                 abiFilters 'arm64-v8a'
             }
+        }
+        dev {
+            dimension 'runtime'
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+            buildConfigField 'boolean', 'MOCK_RUNTIME', 'false'
+            buildConfigField 'String', 'RUNTIME_MODE', '"external-dev"'
+            buildConfigField 'int', 'DEV_SERVER_PORT', '3092'
+            resValue 'string', 'app_name', 'Agent RP Dev'
         }
         mock {
             dimension 'runtime'
             applicationIdSuffix '.mock'
             versionNameSuffix '-mock'
             buildConfigField 'boolean', 'MOCK_RUNTIME', 'true'
+            buildConfigField 'String', 'RUNTIME_MODE', '"fixture"'
+            buildConfigField 'int', 'DEV_SERVER_PORT', '0'
         }
     }
 

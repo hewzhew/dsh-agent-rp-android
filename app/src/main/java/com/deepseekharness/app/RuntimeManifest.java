@@ -38,6 +38,7 @@ public final class RuntimeManifest {
             "/root/.dsh/profiles/web/native-host.cordis.patch.yml";
     public static final String AGENT_RP_COMMIT =
             "6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb";
+    public static final String AGENT_RP_PACKAGE_VERSION = "0.0.0-rc.151";
     public static final String AGENT_RP_ASSET =
             "dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz";
     public static final String AGENT_RP_SHA256 =

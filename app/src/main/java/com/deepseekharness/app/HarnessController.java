@@ -9,6 +9,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -179,8 +181,8 @@ public class HarnessController {
             case STEP_TOOLS: return "② 基础工具（apt）";
             case STEP_NODE: return "③ Node.js";
             case STEP_PNPM: return "④ Node 附加工具（pnpm/node-gyp）";
-            case STEP_HARNESS: return "⑤ deepseek-harness";
-            case STEP_RUNTIME: return "⑥ 运行时兼容准备";
+            case STEP_HARNESS: return "⑤ DSH 核心";
+            case STEP_RUNTIME: return "⑥ Agent RP 移动端集成";
         }
         return "步骤 " + step;
     }
@@ -201,6 +203,9 @@ public class HarnessController {
     public void setApiKey(String v) { secureConfig.setApiKey(v); }
 
     public String getPort() {
+        if (RuntimeMode.isExternalDev()) {
+            return String.valueOf(BuildConfig.DEV_SERVER_PORT);
+        }
         // 兜底校验：空/非数字/越界全部回退默认 3080（否则 --port 后是空串导致启动失败）
         String p = prefs.getString("port", "3080");
         if (p == null) return "3080";
@@ -241,24 +246,59 @@ public class HarnessController {
 
     /** 是否已安装清单固定的全局 DSH 命令。 */
     public boolean isHarnessInstalled() {
-        if (BuildConfig.MOCK_RUNTIME) return true;
-        try {
-            String r = proot.execAndRead("command -v dsh 2>/dev/null || echo MISSING");
-            // execAndRead 出错会返回 "ERROR: ..." 前缀，须排除，避免误判已安装
-            return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
-        } catch (Exception e) {
-            return false;
-        }
+        if (!RuntimeMode.isEmbedded()) return true;
+        return isHarnessCoreReady();
     }
 
     /** Web UI 进程是否在运行 */
     public boolean isWebRunning() {
         if (BuildConfig.MOCK_RUNTIME) return mockWeb.isRunning();
+        if (RuntimeMode.isExternalDev()) return true;
         return webProcess != null && webProcess.isAlive();
+    }
+
+    /** Captures process, HTTP, and native-host readiness without exposing the discovery endpoint. */
+    public StartupReadiness captureStartupReadiness() {
+        if (RuntimeMode.isExternalDev()) {
+            return StartupReadiness.externalDevelopment(
+                    probeWebHttpStatus("/api/agent-rp/characters"));
+        }
+        boolean processAlive = isWebRunning();
+        int httpStatus = probeWebHttpStatus("/");
+        NativeHostServer server;
+        synchronized (nativeHostLock) {
+            server = nativeHost;
+        }
+        boolean hostRunning = server != null && server.isRunning();
+        long reads = hostRunning ? server.manifestReadCount() : 0;
+        if (BuildConfig.MOCK_RUNTIME && processAlive && httpStatus == 200 && hostRunning) {
+            reads = Math.max(1, reads);
+        }
+        return new StartupReadiness(processAlive, httpStatus, hostRunning, reads);
+    }
+
+    /** Returns the local Web UI status, or {@code 0} when it cannot be reached. */
+    private int probeWebHttpStatus(String path) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(
+                    "http://127.0.0.1:" + getPort() + path).openConnection();
+            connection.setConnectTimeout(1500);
+            connection.setReadTimeout(1500);
+            connection.setInstanceFollowRedirects(false);
+            return connection.getResponseCode();
+        } catch (Exception ignored) {
+            return 0;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     /** 返回不包含 endpoint 的原生宿主发现诊断。 */
     public String getNativeHostStatus() {
+        if (RuntimeMode.isExternalDev()) {
+            return "原生能力：电脑开发模式（不启动手机 PRoot 或 Native Host）";
+        }
         NativeHostServer server;
         synchronized (nativeHostLock) {
             server = nativeHost;
@@ -277,6 +317,10 @@ public class HarnessController {
 
     /** 一键安装：按顺序补装尚未完成的步骤 */
     public void install() {
+        if (RuntimeMode.isExternalDev()) {
+            setState("", 100, "开发版由电脑提供 DSH 与 Agent RP，手机无需安装运行时", "", false);
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             setState("", 100, "Mock runtime 已就绪", "", false);
             return;
@@ -297,6 +341,10 @@ public class HarnessController {
 
     /** 单独执行一个步骤（已完成则视为重装/更新） */
     public void installStep(int step) {
+        if (RuntimeMode.isExternalDev()) {
+            setState("", 100, "开发版不使用手机安装步骤", "", false);
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             setState("", 100, "「" + stepName(step) + "」Mock 验收通过", "", false);
             return;
@@ -368,8 +416,8 @@ public class HarnessController {
         boolean r3 = new File(proot.getRootfsDir(), "usr/local/bin/node").exists()
                 && new File(proot.getRootfsDir(), "usr/local/bin/npm").exists();
         boolean r4 = pnpmExtrasReady();
-        boolean r5 = isHarnessReady();
-        boolean r6 = runtimeReady();
+        boolean r5 = isHarnessCoreReady();
+        boolean r6 = agentRpIntegrationReady();
         synchronized (stepCache) {
             stepCache[STEP_ROOTFS] = r1;
             stepCache[STEP_TOOLS] = r2;
@@ -383,20 +431,12 @@ public class HarnessController {
         }
     }
 
-    /** 第 ⑤ 步完成判定：固定 DSH、Agent RP 与 node-pty 均已就绪。 */
-    private boolean isHarnessReady() {
+    /** 第 ⑤ 步完成判定：固定 DSH 与其 node-pty 原生模块均已就绪。 */
+    private boolean isHarnessCoreReady() {
         try {
             String r = proot.execAndRead(
                     "command -v dsh >/dev/null 2>&1 && " +
-                    "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
-                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && " +
-                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && " +
-                    "test -f /root/.dsh/profiles/web/node_modules/@dsh-mobile/native-host-shell-env-rc7/package.json && " +
-                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET) + " && " +
-                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET) + " && " +
-                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET) + " && " +
-                    "test -f " + bundledProfileAssetPath(RuntimeManifest.AGENT_RP_ASSET) + " && " +
-                    "test -f " + RuntimeManifest.NATIVE_HOST_PATCH_GUEST + " && " +
+                    "npm list -g " + RuntimeManifest.DSH_NPM_SPEC + " --depth=0 >/dev/null 2>&1 && " +
                     "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
             return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
         } catch (Exception e) {
@@ -491,10 +531,13 @@ public class HarnessController {
         }
     }
 
-    /** ⑥ 准备可审计的运行时文件，并清除旧版生成的守卫、看门狗与明文凭据。 */
+    /** ⑥ 准备 Agent RP 移动端集成及可审计运行时文件。 */
     private void installRuntimeCompatibility() throws Exception {
         requireRootfs();
-        setProgress("准备运行时兼容文件", 91);
+        if (!isHarnessCoreReady()) {
+            throw new Exception("前置步骤未完成，请先执行 ⑤ DSH 核心");
+        }
+        setProgress("准备 Agent RP 移动端集成", 91);
         proot.ensureRuntimeFiles();
         runStep("清理旧版运行时文件", 94,
                 legacyRuntimeCleanupCommand() +
@@ -507,10 +550,20 @@ public class HarnessController {
                 "| sed 's|.*/||' | grep -v '^\\.' | grep -v '\\.disabled$' > /root/dsha-builtin.txt; " +
                 "echo '内置快照：'$(wc -l < /root/dsha-builtin.txt 2>/dev/null)' 项'; " +
                 "else echo '内置插件快照已存在，沿用'; fi");
-        setProgress("运行时兼容准备完成", 100);
+        installBundledNativeHost();
+        installBundledAgentRp();
+        setProgress("Agent RP 移动端集成完成", 100);
     }
 
-    /** ⑥ 运行时目录已准备，且旧版生成的明文凭据与后台监督脚本均不存在。 */
+    /** ⑥ 固定 Agent RP、Native Host 与运行时目录全部匹配当前 APK。 */
+    private boolean agentRpIntegrationReady() {
+        return runtimeReady()
+                && bundledNativeHostPackagesReady()
+                && bundledAgentRpReady()
+                && bundledIntegrationFilesReady();
+    }
+
+    /** 运行时目录已准备，且旧版生成的明文凭据与后台监督脚本均不存在。 */
     private boolean runtimeReady() {
         try {
             String r = proot.execAndRead(
@@ -674,8 +727,6 @@ public class HarnessController {
                 "(test -f \"$npty_dir/build/Release/pty.node\" || " +
                 "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") && " +
                 "echo 'pty.node 已就绪' && command -v dsh && echo 'DSH 安装完成'");
-        installBundledNativeHost();
-        installBundledAgentRp();
         setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
     }
 
@@ -719,11 +770,15 @@ public class HarnessController {
     private void ensureBundledNativeHost() throws Exception {
         stageBundledNativeHostPatch();
         removeStaleNativeHostPackages();
-        if (bundledNativeHostPackagesReady()) return;
+        boolean packagesReady = bundledNativeHostPackagesReady();
+        boolean assetsReady = bundledNativeHostAssetsReady();
+        if (packagesReady && assetsReady) return;
         setProgress("正在补齐 Native Host 运行依赖", 5);
-        stageBundledNativeHostPackages();
-        runStep("正在迁移 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 10,
-                bundledNativeHostInstallCommand());
+        if (!assetsReady) stageBundledNativeHostPackages();
+        if (!packagesReady) {
+            runStep("正在迁移 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 10,
+                    bundledNativeHostInstallCommand());
+        }
     }
 
     private boolean bundledNativeHostPackagesReady() {
@@ -732,6 +787,42 @@ public class HarnessController {
                 && profilePackageMatches("@deepseek-ai/dsh-native-host-http", version)
                 && profilePackageMatches("@dsh-mobile/native-host-shell-env-rc7",
                 RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION);
+    }
+
+    private boolean bundledNativeHostAssetsReady() {
+        return pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_ASSET,
+                RuntimeManifest.NATIVE_HOST_SHA256)
+                && pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_HTTP_ASSET,
+                RuntimeManifest.NATIVE_HOST_HTTP_SHA256)
+                && pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET,
+                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256);
+    }
+
+    /** Returns whether the bundled Agent RP package matches the APK runtime manifest. */
+    private boolean bundledAgentRpReady() {
+        return profilePackageMatches("@dsh-external/dsh-agent-rp",
+                RuntimeManifest.AGENT_RP_PACKAGE_VERSION);
+    }
+
+    /** Returns whether every APK-owned integration artifact is staged in the Web profile. */
+    private boolean bundledIntegrationFilesReady() {
+        return bundledNativeHostAssetsReady()
+                && pinnedProfileAssetMatches(RuntimeManifest.AGENT_RP_ASSET,
+                RuntimeManifest.AGENT_RP_SHA256)
+                && proot.hasSha256(rootfsFileFromGuest(RuntimeManifest.NATIVE_HOST_PATCH_GUEST),
+                RuntimeManifest.NATIVE_HOST_PATCH_SHA256);
+    }
+
+    private boolean pinnedProfileAssetMatches(String assetName, String sha256) {
+        return proot.hasSha256(rootfsFileFromGuest(bundledProfileAssetPath(assetName)), sha256);
+    }
+
+    /** Resolves one absolute rootfs guest path without starting a proot process. */
+    private File rootfsFileFromGuest(String guestPath) {
+        if (!guestPath.startsWith("/")) {
+            throw new IllegalArgumentException("Guest path must be absolute");
+        }
+        return new File(proot.getRootfsDir(), guestPath.substring(1));
     }
 
     /** 删除本预览版曾错误加入 profile 的跨版本 Native Host 依赖。 */
@@ -802,6 +893,17 @@ public class HarnessController {
         runStep("安装 Agent RP " + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7), 99,
                 "dsh plugin --profile web add " + shellQuote(bundle) + " && " +
                 "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json");
+    }
+
+    /** Overlay-upgrade migration for the APK-pinned Agent RP package. */
+    private void ensureBundledAgentRp() throws Exception {
+        if (bundledAgentRpReady()
+                && pinnedProfileAssetMatches(RuntimeManifest.AGENT_RP_ASSET,
+                RuntimeManifest.AGENT_RP_SHA256)) {
+            return;
+        }
+        setProgress("正在迁移 Agent RP 集成", 12);
+        installBundledAgentRp();
     }
 
     /** 返回包管理清单可长期引用的 profile 私有制品路径。 */
@@ -1025,16 +1127,21 @@ public class HarnessController {
                 + "else echo '[DSHA] 固定版本 DSH 不可用，请到分步安装页重装 ⑤ deepseek-harness'; exit 1; fi";
     }
 
-    private String stopWebCommand() {
-        return "pkill -f 'bin.js web' 2>/dev/null; pkill -f 'dsh web' 2>/dev/null; echo stopped";
-    }
-
     private String statusCommand() {
         return "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:" + getPort() + "/ 2>/dev/null || echo 000";
     }
 
+    private String stopWebCommand() {
+        return "pkill -f 'bin.js web' 2>/dev/null; pkill -f 'dsh web' 2>/dev/null; echo stopped";
+    }
+
     // ================= 启动 / 停止 =================
     public void startWeb() {
+        if (RuntimeMode.isExternalDev()) {
+            StartupReadiness readiness = captureStartupReadiness();
+            setState("", readiness.isReady() ? 100 : 0, readiness.describe(), "", false);
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             NativeHostServer host = null;
             try {
@@ -1057,17 +1164,16 @@ public class HarnessController {
                 setProgress("正在启动 Web UI", 0);
                 proot.ensureRuntimeFiles();
                 ensureBundledNativeHost();
+                ensureBundledAgentRp();
                 host = startNativeHost();
                 if (webGeneration.get() != generation) return;
-                Process p = proot.execRootfs(startWebCommand(), webEnvironment(host));
+                Process process = proot.execRootfs(startWebCommand(), webEnvironment(host));
                 if (webGeneration.get() != generation) {
-                    p.destroy();
+                    process.destroy();
                     return;
                 }
-                webProcess = p;
-                // 阻塞读取输出，保持 proot+node 进程存活（后台 nohup 会被 --kill-on-exit 杀掉）
-                String out = proot.drainOutput(p);
-                // 输出已重定向到 ~/dsh-web.log，stdout 为空时抓「Error 块 + 尾部」
+                webProcess = process;
+                String out = proot.drainOutput(process);
                 if (out == null || out.trim().isEmpty()) {
                     out = proot.execAndRead(
                             "awk 'NR>=1 && /Error: dsh:/{f=1} f{print; n++} f && n>45{exit}' ~/dsh-web.log | head -45; " +
@@ -1140,6 +1246,10 @@ public class HarnessController {
     }
 
     public void stopWeb() {
+        if (RuntimeMode.isExternalDev()) {
+            setState("", 0, "已关闭手机预览；电脑开发服务保持运行", "", false);
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             mockWeb.stop();
             stopNativeHost();
@@ -1162,6 +1272,10 @@ public class HarnessController {
 
     /** 由 Android 前台服务监督器请求一次完整重启。 */
     public void restartWeb() {
+        if (RuntimeMode.isExternalDev()) {
+            setState("", 0, "开发版只重连 WebView，不重启电脑或手机运行时", "", false);
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             mockWeb.stop();
             stopNativeHost();
@@ -1180,6 +1294,13 @@ public class HarnessController {
     }
 
     public void checkStatus() {
+        if (RuntimeMode.isExternalDev()) {
+            IO.execute(() -> {
+                StartupReadiness readiness = captureStartupReadiness();
+                setState("", readiness.isReady() ? 100 : 0, readiness.describe(), "", false);
+            });
+            return;
+        }
         if (BuildConfig.MOCK_RUNTIME) {
             setState("", 0, mockWeb.isRunning() ? "状态码：200 (mock)" : "状态码：000 (mock)", "", false);
             return;
@@ -1193,6 +1314,187 @@ public class HarnessController {
                 setState("", 0, "", errMsg("检查失败：", e), false);
             }
         });
+    }
+
+    /** Result of exporting one sanitized Agent RP startup diagnostic report. */
+    public static final class DiagnosticExportResult {
+        private final String path;
+        private final String report;
+        private final String error;
+
+        private DiagnosticExportResult(String path, String report, String error) {
+            this.path = path;
+            this.report = report;
+            this.error = error;
+        }
+
+        /** @return visible Downloads path, or an empty string when export failed */
+        public String getPath() {
+            return path;
+        }
+
+        /** @return sanitized report suitable for clipboard fallback */
+        public String getReport() {
+            return report;
+        }
+
+        /** @return export error, or an empty string after success */
+        public String getError() {
+            return error;
+        }
+
+        /** @return whether the report was written to Downloads */
+        public boolean isSuccess() {
+            return error.isEmpty();
+        }
+    }
+
+    /** Builds and writes one Agent RP-focused startup report without credentials or app content. */
+    public DiagnosticExportResult exportAgentRpDiagnostics() {
+        String report;
+        try {
+            report = buildAgentRpDiagnosticReport();
+        } catch (Throwable e) {
+            report = "DSHA Agent RP diagnostics\nreport_error="
+                    + DiagnosticSanitizer.sanitize(describe(e), getApiKey(), false) + "\n";
+        }
+        String timestamp = new java.text.SimpleDateFormat(
+                "yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
+        String name = "dsha-agent-rp-diagnostics-" + timestamp + ".txt";
+        try {
+            String path = writeDiagnosticReportToDownloads(report, name);
+            return new DiagnosticExportResult(path, report, "");
+        } catch (Throwable e) {
+            return new DiagnosticExportResult("", report,
+                    DiagnosticSanitizer.sanitize(describe(e), getApiKey(), false));
+        }
+    }
+
+    /** Builds the sanitized diagnostic report; this method performs slow rootfs checks. */
+    private String buildAgentRpDiagnosticReport() {
+        StartupReadiness readiness = captureStartupReadiness();
+        boolean[] steps = stepDoneSnapshot();
+        StringBuilder report = new StringBuilder(24576);
+        report.append("DSHA Agent RP startup diagnostics\n")
+                .append("generated_at=")
+                .append(new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(new java.util.Date()))
+                .append("\n\n[app]\n")
+                .append("version=").append(getVersionName()).append('\n')
+                .append("flavor=").append(BuildConfig.FLAVOR).append('\n')
+                .append("package=").append(appContext.getPackageName()).append('\n')
+                .append("android=").append(android.os.Build.VERSION.RELEASE)
+                .append(" (API ").append(android.os.Build.VERSION.SDK_INT).append(")\n")
+                .append("device=").append(android.os.Build.MANUFACTURER).append(' ')
+                .append(android.os.Build.MODEL).append('\n')
+                .append("abis=").append(java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS))
+                .append("\n\n[pinned runtime]\n")
+                .append("rootfs=").append(RuntimeManifest.ROOTFS_VERSION).append('\n')
+                .append("node=").append(RuntimeManifest.NODE_VERSION).append('\n')
+                .append("dsh=").append(RuntimeManifest.DSH_VERSION).append('\n')
+                .append("agent_rp=").append(RuntimeManifest.AGENT_RP_PACKAGE_VERSION)
+                .append(" commit ").append(RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7)).append('\n')
+                .append("native_host=").append(RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION).append('\n')
+                .append("native_shell_consumer=")
+                .append(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION).append('\n')
+                .append("\n[installation]\n");
+        for (int step = STEP_ROOTFS; step <= STEP_RUNTIME; step++) {
+            report.append(stepName(step)).append('=')
+                    .append(step < steps.length && steps[step] ? "ready" : "missing").append('\n');
+        }
+        report.append("agent_rp_installed=")
+                .append(profilePackageVersion("@dsh-external/dsh-agent-rp")).append('\n')
+                .append("native_host_installed=")
+                .append(profilePackageVersion("@deepseek-ai/dsh-native-host")).append('\n')
+                .append("native_http_installed=")
+                .append(profilePackageVersion("@deepseek-ai/dsh-native-host-http")).append('\n')
+                .append("native_shell_consumer_installed=")
+                .append(profilePackageVersion("@dsh-mobile/native-host-shell-env-rc7")).append('\n')
+                .append("\n[startup]\n")
+                .append("phase=").append(readiness.getPhase()).append('\n')
+                .append("summary=").append(readiness.describe()).append('\n')
+                .append("process_alive=").append(readiness.isProcessAlive()).append('\n')
+                .append("http_status=").append(readiness.getHttpStatus()).append('\n')
+                .append("native_host_running=").append(readiness.isNativeHostRunning()).append('\n')
+                .append("native_manifest_reads=").append(readiness.getManifestReadCount()).append('\n')
+                .append("last_stage=").append(sanitizeDiagnostic(getLastStage(), false)).append('\n')
+                .append("last_error=").append(sanitizeDiagnostic(getLastError(), true)).append('\n')
+                .append("\n[web profile dependencies]\n")
+                .append(profileDependencySummary())
+                .append("\n[rootfs]\n")
+                .append(sanitizeDiagnostic(proot.diagnoseRootfs(), false))
+                .append("\n\n[dsh-step.log filtered tail]\n")
+                .append(readDiagnosticLogTail(rootfsFile("root/dsh-step.log")))
+                .append("\n[dsh-web.log filtered tail]\n")
+                .append(readDiagnosticLogTail(rootfsFile("root/dsh-web.log")))
+                .append("\n[crash.log filtered tail]\n")
+                .append(readDiagnosticLogTail(new File(appContext.getFilesDir(), "crash.log")));
+        return report.toString();
+    }
+
+    private String profilePackageVersion(String packageName) {
+        File manifest = rootfsFile("root/.dsh/profiles/web/node_modules/"
+                + packageName + "/package.json");
+        org.json.JSONObject json = readJsonManifest(manifest);
+        return json == null ? "missing" : json.optString("version", "unknown");
+    }
+
+    private String profileDependencySummary() {
+        org.json.JSONObject profile = readJsonManifest(
+                rootfsFile("root/.dsh/profiles/web/package.json"));
+        org.json.JSONObject dependencies = profile == null
+                ? null : profile.optJSONObject("dependencies");
+        if (dependencies == null) return "missing\n";
+        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        java.util.Iterator<String> iterator = dependencies.keys();
+        while (iterator.hasNext()) names.add(iterator.next());
+        java.util.Collections.sort(names);
+        StringBuilder summary = new StringBuilder();
+        for (String name : names) {
+            summary.append(name).append('=')
+                    .append(sanitizeDiagnostic(dependencies.optString(name, ""), false)).append('\n');
+        }
+        return summary.toString();
+    }
+
+    private String readDiagnosticLogTail(File file) {
+        if (!file.isFile() || file.length() == 0) return "(missing)\n";
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            long start = Math.max(0, input.length() - 16384);
+            input.seek(start);
+            byte[] bytes = new byte[(int) (input.length() - start)];
+            input.readFully(bytes);
+            return sanitizeDiagnostic(new String(bytes, StandardCharsets.UTF_8), true);
+        } catch (Exception e) {
+            return "(read failed: " + sanitizeDiagnostic(describe(e), false) + ")\n";
+        }
+    }
+
+    private String sanitizeDiagnostic(String value, boolean omitUserContent) {
+        return DiagnosticSanitizer.sanitize(value, getApiKey(), omitUserContent);
+    }
+
+    private String writeDiagnosticReportToDownloads(String report, String name) throws IOException {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            throw new IOException("Android 10 以下无法无权限写入 Downloads");
+        }
+        android.content.ContentValues values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                android.os.Environment.DIRECTORY_DOWNLOADS + "/DSHA");
+        android.net.Uri uri = appContext.getContentResolver().insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IOException("MediaStore 未创建诊断文件");
+        try (java.io.OutputStream output = appContext.getContentResolver().openOutputStream(uri)) {
+            if (output == null) throw new IOException("MediaStore 未打开诊断文件");
+            output.write(report.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable e) {
+            appContext.getContentResolver().delete(uri, null, null);
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException(e);
+        }
+        return "Downloads/DSHA/" + name;
     }
 
     // ================= 配置重置 =================

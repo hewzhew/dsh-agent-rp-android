@@ -266,17 +266,21 @@ public class InstallFragment extends Fragment {
                 "② 基础工具（apt）       " + mark(done, HarnessController.STEP_TOOLS) + "\n" +
                 "③ Node.js               " + mark(done, HarnessController.STEP_NODE) + "\n" +
                 "④ Node 附加(pnpm/node-gyp) " + mark(done, HarnessController.STEP_PNPM) + "\n" +
-                "⑤ deepseek-harness      " + mark(done, HarnessController.STEP_HARNESS) + "\n" +
-                "⑥ 运行时兼容准备        " + mark(done, HarnessController.STEP_RUNTIME));
+                "⑤ DSH 核心              " + mark(done, HarnessController.STEP_HARNESS) + "\n" +
+                "⑥ Agent RP 移动端集成   " + mark(done, HarnessController.STEP_RUNTIME));
     }
 
     private String mark(boolean[] done, int step) {
         if (c.isBusy() && c.getCurrentStep() == step) return "⏳ 进行中";
-        return step >= 1 && step < done.length && done[step] ? "✅ 已就绪" : "⬜ 未安装";
+        if (step >= 1 && step < done.length && done[step]) return "✅ 已就绪";
+        return step == HarnessController.STEP_RUNTIME ? "⬜ 待迁移" : "⬜ 未安装";
     }
 
     private String stepLabel(boolean[] done, int step) {
         String name = HarnessController.stepName(step);
+        if (step == HarnessController.STEP_RUNTIME) {
+            return step < done.length && done[step] ? "重新集成 " + name : "迁移 " + name;
+        }
         return step >= 1 && step < done.length && done[step] ? "重装 " + name : "安装 " + name;
     }
 
@@ -292,11 +296,20 @@ public class InstallFragment extends Fragment {
         for (int s = HarnessController.STEP_ROOTFS; s <= HarnessController.STEP_RUNTIME; s++) {
             if (s < done.length && done[s]) cnt++;
         }
-        if (cnt == 6) {
-            statusText.setText("✅ 全部安装完成\n\n可到「启动」页启动 Web UI。");
+        boolean coreReady = true;
+        for (int s = HarnessController.STEP_ROOTFS; s <= HarnessController.STEP_HARNESS; s++) {
+            coreReady &= s < done.length && done[s];
+        }
+        boolean integrationReady = HarnessController.STEP_RUNTIME < done.length
+                && done[HarnessController.STEP_RUNTIME];
+        if (coreReady && integrationReady) {
+            statusText.setText("✅ DSH 核心与 Agent RP 移动端集成均已就绪\n\n可到「启动」页进入 Agent RP。");
             installBtn.setText("重新安装（补装缺失步骤）");
+        } else if (coreReady) {
+            statusText.setText("✅ DSH 核心运行时已安装\n\n⬜ Agent RP 移动端集成待迁移；无需重装 DSH。");
+            installBtn.setText("迁移 Agent RP 移动端集成");
         } else if (cnt > 0) {
-            statusText.setText("🔄 已完成 " + cnt + "/6 步，可一键补装剩余步骤。");
+            statusText.setText("🔄 核心安装尚未完成（当前 " + cnt + "/6 项就绪），可一键补装。");
             installBtn.setText("一键安装剩余步骤");
         } else {
             statusText.setText("📦 尚未安装\n\n点击下方按钮：\n一键安装 = 按顺序补装 6 个步骤\n也可单独安装某一步\n（约需 5~15 分钟，请保持网络畅通）");

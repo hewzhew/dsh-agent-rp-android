@@ -42,7 +42,7 @@ public class MainActivity extends AppCompatActivity {
 
         // 首次启动进入引导页
         SharedPreferences prefs = getSharedPreferences("deepseekharness", MODE_PRIVATE);
-        if (!BuildConfig.MOCK_RUNTIME && !prefs.getBoolean("welcomed", false)) {
+        if (RuntimeMode.isEmbedded() && !prefs.getBoolean("welcomed", false)) {
             startActivity(new Intent(this, WelcomeActivity.class));
             finish();
             return;
@@ -56,12 +56,16 @@ public class MainActivity extends AppCompatActivity {
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         hideSystemUI();
 
-        requestPermissions();
+        if (RuntimeMode.isEmbedded()) requestPermissions();
 
         BottomNavigationView nav = findViewById(R.id.bottom_nav);
 
+        if (RuntimeMode.isExternalDev()) {
+            nav.setVisibility(View.GONE);
+        }
+
         if (savedInstanceState == null) {
-            if (BuildConfig.MOCK_RUNTIME) {
+            if (!RuntimeMode.isEmbedded()) {
                 nav.setSelectedItemId(R.id.nav_launch);
                 switchFragment(new LaunchFragment());
             } else {
@@ -97,7 +101,9 @@ public class MainActivity extends AppCompatActivity {
     /** 显示/隐藏底部导航栏（WebView 全屏时隐藏） */
     public void setBottomNavVisible(boolean visible) {
         BottomNavigationView nav = findViewById(R.id.bottom_nav);
-        if (nav != null) nav.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (nav != null) {
+            nav.setVisibility(visible && !RuntimeMode.isExternalDev() ? View.VISIBLE : View.GONE);
+        }
     }
 
     /** 自动申请所需权限：通知（前台服务需要）+ 电池优化白名单（保活） */

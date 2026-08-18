@@ -25,9 +25,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
-
 /** 启动模块：启动/重启/停止 Web UI；启动后自动检测就绪并弹出预览 */
 public class LaunchFragment extends Fragment {
 
@@ -35,11 +32,14 @@ public class LaunchFragment extends Fragment {
     private WebView webView;
     private FrameLayout previewContainer;
     private TextView statusText, nativeHostStatusText;
-    private Button startBtn, restartBtn, stopBtn;
+    private Button startBtn, restartBtn, stopBtn, diagnosticsBtn;
     private LinearLayout controls;
+    private boolean externalDevelopment;
     private boolean fullscreen = false;
-    private boolean polling = false;
+    private volatile boolean polling = false;
     private boolean previewBusy = false;
+    private final java.util.concurrent.atomic.AtomicLong pollGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -143,14 +143,28 @@ public class LaunchFragment extends Fragment {
         startBtn = view.findViewById(R.id.launch_start);
         restartBtn = view.findViewById(R.id.launch_open);
         stopBtn = view.findViewById(R.id.launch_stop);
+        diagnosticsBtn = view.findViewById(R.id.launch_diagnostics);
         controls = view.findViewById(R.id.launch_controls);
+        externalDevelopment = RuntimeMode.isExternalDev();
 
         initPreview();
 
         c.addStateListener(stateListener);
         requireActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), backCallback);
 
+        if (externalDevelopment) {
+            startBtn.setText("连接");
+            restartBtn.setText("重新加载");
+            stopBtn.setText("关闭预览");
+            diagnosticsBtn.setVisibility(View.GONE);
+        }
+
         startBtn.setOnClickListener(v -> {
+            if (externalDevelopment) {
+                statusText.setText("正在连接电脑上的 Agent RP 开发服务…");
+                pollWebReady();
+                return;
+            }
             if (!c.isHarnessInstalled()) {
                 Toast.makeText(requireContext(), "请先在「安装」模块完成安装", Toast.LENGTH_LONG).show();
                 return;
@@ -167,22 +181,31 @@ public class LaunchFragment extends Fragment {
         });
 
         restartBtn.setOnClickListener(v -> {
+            if (externalDevelopment) {
+                cancelReadinessPoll();
+                exitFullscreen();
+                webView.stopLoading();
+                statusText.setText("正在重新连接 Agent RP 开发服务…");
+                pollWebReady();
+                return;
+            }
             if (!c.isHarnessInstalled()) {
                 Toast.makeText(requireContext(), "请先完成安装", Toast.LENGTH_LONG).show();
                 return;
             }
+            cancelReadinessPoll();
             exitFullscreen();
             statusText.setText("正在重启 Web UI…");
             Intent stop = new Intent(requireContext(), HarnessService.class)
                     .setAction(HarnessService.ACTION_STOP);
             requireContext().startService(stop);
-            // 稍等进程退出，再重新拉起
             mainHandler.postDelayed(() -> {
-                Intent i = new Intent(requireContext(), HarnessService.class);
+                if (!isAdded()) return;
+                Intent start = new Intent(requireContext(), HarnessService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    requireContext().startForegroundService(i);
+                    requireContext().startForegroundService(start);
                 } else {
-                    requireContext().startService(i);
+                    requireContext().startService(start);
                 }
                 statusText.setText("正在重启 Web UI，检测到就绪后自动打开预览…");
                 pollWebReady();
@@ -190,6 +213,14 @@ public class LaunchFragment extends Fragment {
         });
 
         stopBtn.setOnClickListener(v -> {
+            cancelReadinessPoll();
+            if (externalDevelopment) {
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                exitFullscreen();
+                statusText.setText("已关闭预览；电脑上的开发服务没有被停止。");
+                return;
+            }
             Intent i = new Intent(requireContext(), HarnessService.class)
                     .setAction(HarnessService.ACTION_STOP);
             requireContext().startService(i);
@@ -197,9 +228,15 @@ public class LaunchFragment extends Fragment {
             statusText.setText("已发送停止命令");
         });
 
-        // 切模块回来：如果 Web 还在跑，自动恢复全屏预览
-        if (c.isWebRunning()) {
-            webView.post(this::openPreview);
+        diagnosticsBtn.setOnClickListener(v -> exportDiagnostics());
+
+        // 切模块回来也重新验证三项就绪条件，不因仅有进程而过早打开页面。
+        if (externalDevelopment) {
+            statusText.setText("正在连接真实 Agent RP 开发服务…");
+            pollWebReady();
+        } else if (c.isWebRunning()) {
+            statusText.setText("正在核对 Agent RP 启动状态…");
+            pollWebReady();
         } else if (c.isHarnessInstalled()) {
             statusText.setText("点击「启动」运行 Web UI。");
         } else {
@@ -208,49 +245,85 @@ public class LaunchFragment extends Fragment {
         refreshNativeHostStatus();
     }
 
-    /** 轮询检测 WebUI 就绪（HTTP 200），就绪后自动打开预览 */
+    /** 轮询 DSH 进程、HTTP 200 与 Native Host 清单读取，全部通过后才打开预览。 */
     private void pollWebReady() {
-        if (polling) return;
+        long generation = pollGeneration.incrementAndGet();
         polling = true;
-        final String url = "http://127.0.0.1:" + c.getPort() + "/";
         new Thread(() -> {
-            boolean ok = false;
+            StartupReadiness last = externalDevelopment
+                    ? StartupReadiness.externalDevelopment(0)
+                    : new StartupReadiness(false, 0, false, 0);
             for (int i = 0; i < 180; i++) { // 最多约 6 分钟（首次 DSH 启动较慢）
-                if (!c.isWebRunning() && !ok) {
-                    // 服务进程都没了就别等了（除非刚启动拉起中），放宽到 80 秒后才判死
-                    if (i > 40) break;
-                }
-                if (httpOk(url)) {
-                    ok = true;
-                    break;
-                }
+                if (generation != pollGeneration.get()) return;
+                last = c.captureStartupReadiness();
+                StartupReadiness update = last;
+                mainHandler.post(() -> showReadinessProgress(generation, update));
+                if (last.isReady()) break;
+                if (!externalDevelopment && !c.getError().isEmpty() && !c.isBusy()) break;
                 try {
                     Thread.sleep(2000);
                 } catch (InterruptedException e) {
-                    break;
+                    Thread.currentThread().interrupt();
+                    return;
                 }
             }
-            polling = false;
-            if (ok && isAdded()) {
-                mainHandler.post(this::openPreview);
-            } else if (isAdded()) {
-                mainHandler.post(() ->
-                        statusText.setText("等待 Web UI 就绪超时，可点「重启」再试，或检查日志"));
-            }
-        }).start();
+            if (generation != pollGeneration.get()) return;
+            StartupReadiness result = last;
+            mainHandler.post(() -> finishReadinessPoll(generation, result));
+        }, "dsha-startup-readiness").start();
     }
 
-    private boolean httpOk(String url) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(2000);
-            conn.setReadTimeout(2000);
-            int code = conn.getResponseCode();
-            conn.disconnect();
-            return code >= 200 && code < 500;
-        } catch (Exception e) {
-            return false;
+    private void showReadinessProgress(long generation, StartupReadiness readiness) {
+        if (generation != pollGeneration.get() || !isAdded() || statusText == null) return;
+        statusText.setText(readiness.describe());
+        refreshNativeHostStatus();
+    }
+
+    private void finishReadinessPoll(long generation, StartupReadiness readiness) {
+        if (generation != pollGeneration.get() || !isAdded()) return;
+        polling = false;
+        if (readiness.isReady()) {
+            openPreview();
+            return;
         }
+        String error = c.getError();
+        statusText.setText(error == null || error.isEmpty()
+                ? "启动尚未就绪：" + readiness.describe()
+                + "\n可点「导出启动诊断」直接取得首因，不必反复重启。"
+                : error + "\n可点「导出启动诊断」取得完整首因。" );
+    }
+
+    private void cancelReadinessPoll() {
+        pollGeneration.incrementAndGet();
+        polling = false;
+    }
+
+    private void exportDiagnostics() {
+        diagnosticsBtn.setEnabled(false);
+        diagnosticsBtn.setText("正在收集诊断…");
+        new Thread(() -> {
+            HarnessController.DiagnosticExportResult result = c.exportAgentRpDiagnostics();
+            if (!isAdded()) return;
+            mainHandler.post(() -> {
+                if (!isAdded() || diagnosticsBtn == null) return;
+                diagnosticsBtn.setEnabled(true);
+                diagnosticsBtn.setText("导出启动诊断");
+                if (result.isSuccess()) {
+                    Toast.makeText(requireContext(),
+                            "诊断已保存到 " + result.getPath(), Toast.LENGTH_LONG).show();
+                    statusText.setText("诊断已保存到\n" + result.getPath());
+                    return;
+                }
+                android.content.ClipboardManager clipboard =
+                        (android.content.ClipboardManager) requireContext().getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE);
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
+                        "dsha_agent_rp_diagnostics", result.getReport()));
+                Toast.makeText(requireContext(),
+                        "写入 Downloads 失败，脱敏诊断已复制", Toast.LENGTH_LONG).show();
+                statusText.setText("导出失败：" + result.getError() + "\n脱敏诊断已复制到剪贴板。");
+            });
+        }, "dsha-diagnostics-export").start();
     }
 
     private void openPreview() {
@@ -278,6 +351,7 @@ public class LaunchFragment extends Fragment {
         controls.setVisibility(View.GONE);
         statusText.setVisibility(View.GONE);
         nativeHostStatusText.setVisibility(View.GONE);
+        diagnosticsBtn.setVisibility(View.GONE);
         if (getActivity() instanceof MainActivity) {
             ((MainActivity) getActivity()).setBottomNavVisible(false);
         }
@@ -299,6 +373,7 @@ public class LaunchFragment extends Fragment {
         controls.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.VISIBLE);
         nativeHostStatusText.setVisibility(View.VISIBLE);
+        diagnosticsBtn.setVisibility(externalDevelopment ? View.GONE : View.VISIBLE);
         if (getActivity() instanceof MainActivity) {
             ((MainActivity) getActivity()).setBottomNavVisible(true);
         }
@@ -306,6 +381,7 @@ public class LaunchFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
+        cancelReadinessPoll();
         if (webView != null) {
             webView.stopLoading();
             webView.setWebViewClient(null);
@@ -325,9 +401,9 @@ public class LaunchFragment extends Fragment {
         refreshNativeHostStatus();
         if (c.getError() != null && !c.getError().isEmpty()) {
             statusText.setText(c.getError());
-        } else if (c.getMessage() != null && !c.getMessage().isEmpty()) {
+        } else if (!polling && c.getMessage() != null && !c.getMessage().isEmpty()) {
             statusText.setText(c.getMessage());
-        } else if (c.isBusy()) {
+        } else if (!polling && c.isBusy()) {
             statusText.setText(c.getStage());
         }
     }
