@@ -1,6 +1,7 @@
 package com.deepseekharness.app;
 
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -12,6 +13,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebSettings;
 import android.webkit.WebResourceRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -21,6 +24,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
@@ -38,10 +43,20 @@ public class LaunchFragment extends Fragment {
     private boolean fullscreen = false;
     private volatile boolean polling = false;
     private boolean previewBusy = false;
+    private ValueCallback<Uri[]> pendingFileChooser;
     private final java.util.concurrent.atomic.AtomicLong pollGeneration =
             new java.util.concurrent.atomic.AtomicLong();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                ValueCallback<Uri[]> callback = pendingFileChooser;
+                pendingFileChooser = null;
+                if (callback == null) return;
+                callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(
+                        result.getResultCode(), result.getData()));
+            });
 
     private final OnBackPressedCallback backCallback = new OnBackPressedCallback(false) {
         @Override
@@ -92,6 +107,31 @@ public class LaunchFragment extends Fragment {
                 return routeTopLevelNavigation(Uri.parse(url));
             }
         });
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView webView,
+                                             ValueCallback<Uri[]> filePathCallback,
+                                             FileChooserParams fileChooserParams) {
+                cancelPendingFileChooser();
+                pendingFileChooser = filePathCallback;
+                try {
+                    Intent intent = fileChooserParams.createIntent();
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    fileChooserLauncher.launch(intent);
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    cancelPendingFileChooser();
+                    Toast.makeText(requireContext(), "没有可用的系统文件选择器", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
+        });
+    }
+
+    /** 结束尚未返回的网页文件选择请求，避免 WebView 永久等待回调。 */
+    private void cancelPendingFileChooser() {
+        ValueCallback<Uri[]> callback = pendingFileChooser;
+        pendingFileChooser = null;
+        if (callback != null) callback.onReceiveValue(null);
     }
 
     /** 允许当前 DSH loopback 端口留在 WebView，其余 HTTPS 地址交给系统浏览器。 */
@@ -382,9 +422,11 @@ public class LaunchFragment extends Fragment {
     @Override
     public void onDestroyView() {
         cancelReadinessPoll();
+        cancelPendingFileChooser();
         if (webView != null) {
             webView.stopLoading();
             webView.setWebViewClient(null);
+            webView.setWebChromeClient(null);
             webView.destroy();
             webView = null;
         }

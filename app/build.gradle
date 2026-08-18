@@ -154,6 +154,12 @@ tasks.register('verifyRuntimePolicy') {
         if (launchFragment.contains('addJavascriptInterface')) {
             throw new GradleException('WebView must not expose an Android JavaScript interface')
         }
+        if (!launchFragment.contains('onShowFileChooser(')
+                || !launchFragment.contains('FileChooserParams.parseResult(')
+                || !launchFragment.contains('cancelPendingFileChooser();')
+                || !launchFragment.contains('webView.setWebChromeClient(null);')) {
+            throw new GradleException('WebView file selection must return or cancel every pending callback')
+        }
         if (hostSchema.properties.protocol.const != 'dsh.native-host'
                 || hostSchema.properties.version.const != 1) {
             throw new GradleException('Native host schema must describe dsh.native-host protocol v1')
