@@ -11,7 +11,7 @@
 - Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
 - 内置 Agent RP 提交 `6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb`。
 - Android 前台服务监督唯一的 DSH Web 进程。
-- 随 DSH 进程启停的版本化 loopback 原生能力发现端点。
+- 随 DSH 进程启停的版本化 loopback 原生能力发现端点，以及随 APK 固定的 DSH provider 与 Consumer。
 
 不包含 Termux、Shizuku、设备 Shell、局域网代理、外部文件提供器、明文备份或 rootfs 看门狗。
 
@@ -23,7 +23,7 @@
 - API Key 由 Android Keystore 加密保存，只通过 `ProcessBuilder.environment()` 交给 DSH 子进程。
 - API Key 不写入 shell 命令、`.env`、日志或重启脚本。
 - Ubuntu 与 Node 可以从多个镜像下载，但必须匹配运行时清单中的官方 SHA-256 才会解压。
-- Agent RP tarball 随 APK 签名并校验固定 SHA-256。
+- Agent RP 与 Native Host tarball 随 APK 签名、校验固定 SHA-256，并保留在 profile 私有目录供后续插件管理复用。
 - 应用标识为 `com.dsh.agentrp.preview`，可与社区 DSHA 并存。
 
 ## 本地构建

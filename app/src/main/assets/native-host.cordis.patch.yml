@@ -1,0 +1,6 @@
+- insert:
+    - id: native-host-http
+      name: '@deepseek-ai/dsh-native-host-http'
+
+    - id: native-host-bash-env
+      name: '@deepseek-ai/dsh-native-host-bash-env'

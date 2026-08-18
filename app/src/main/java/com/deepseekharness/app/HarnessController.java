@@ -129,15 +129,19 @@ public class HarnessController {
         if (err != null && !err.isEmpty()) {
             prefs.edit().putString("last_error", err).apply();
         }
-        // 状态可能在 IO 线程变更，回调需切回主线程再通知 UI
-        mainHandler.post(() -> {
-            for (StateListener l : stateListeners) l.onStateChanged();
-        });
+        notifyStateListeners();
         // 空闲时（busy=false）步骤状态可能已变化，失效缓存让 UI 下次查到最新值；
         // busy 期间步骤不变，保留缓存避免每次进度广播都重查 proot（否则极卡）
         if (!b) {
             invalidateStepCache();
         }
+    }
+
+    /** 状态可能在工作线程变更，所有观察者统一切回主线程。 */
+    private void notifyStateListeners() {
+        mainHandler.post(() -> {
+            for (StateListener l : stateListeners) l.onStateChanged();
+        });
     }
 
     public String getLastStage() { return prefs.getString("last_stage", ""); }
@@ -251,6 +255,22 @@ public class HarnessController {
     public boolean isWebRunning() {
         if (BuildConfig.MOCK_RUNTIME) return mockWeb.isRunning();
         return webProcess != null && webProcess.isAlive();
+    }
+
+    /** 返回不包含 endpoint 的原生宿主发现诊断。 */
+    public String getNativeHostStatus() {
+        NativeHostServer server;
+        synchronized (nativeHostLock) {
+            server = nativeHost;
+        }
+        if (server == null || !server.isRunning()) return "Native Host：未运行";
+        long reads = server.manifestReadCount();
+        if (reads == 0) {
+            return "Native Host：等待能力清单读取 · "
+                    + NativeHostManifest.PROTOCOL_ID + "/" + NativeHostManifest.PROTOCOL_VERSION;
+        }
+        return "Native Host：能力清单已读取 " + reads + " 次 · "
+                + NativeHostManifest.PROTOCOL_ID + "/" + NativeHostManifest.PROTOCOL_VERSION;
     }
 
     // ================= 分步安装 =================
@@ -369,6 +389,14 @@ public class HarnessController {
             String r = proot.execAndRead(
                     "command -v dsh >/dev/null 2>&1 && " +
                     "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
+                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && " +
+                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && " +
+                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-bash-env/package.json && " +
+                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET) + " && " +
+                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET) + " && " +
+                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET) + " && " +
+                    "test -f " + bundledProfileAssetPath(RuntimeManifest.AGENT_RP_ASSET) + " && " +
+                    "test -f " + RuntimeManifest.NATIVE_HOST_PATCH_GUEST + " && " +
                     "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
             return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
         } catch (Exception e) {
@@ -646,29 +674,70 @@ public class HarnessController {
                 "(test -f \"$npty_dir/build/Release/pty.node\" || " +
                 "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") && " +
                 "echo 'pty.node 已就绪' && command -v dsh && echo 'DSH 安装完成'");
+        installBundledNativeHost();
         installBundledAgentRp();
         setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
     }
 
+    /** 安装 APK 固定的 Native Host Service Definition、provider、Consumer 与组合 patch。 */
+    private void installBundledNativeHost() throws Exception {
+        String seam = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET);
+        String provider = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET);
+        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET);
+        String patch = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_PATCH_ASSET);
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_ASSET, seam,
+                RuntimeManifest.NATIVE_HOST_SHA256, "Native Host Service Definition");
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_HTTP_ASSET, provider,
+                RuntimeManifest.NATIVE_HOST_HTTP_SHA256, "Native Host HTTP provider");
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET, consumer,
+                RuntimeManifest.NATIVE_HOST_BASH_ENV_SHA256, "Native Host bash Consumer");
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_PATCH_ASSET, patch,
+                RuntimeManifest.NATIVE_HOST_PATCH_SHA256, "Native Host composition patch");
+        runStep("安装 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 99,
+                "dsh plugin --profile web add " + shellQuote(seam)
+                        + " " + shellQuote(provider)
+                        + " " + shellQuote(consumer) + " && "
+                        + "install -m 600 " + shellQuote(patch) + " "
+                        + shellQuote(RuntimeManifest.NATIVE_HOST_PATCH_GUEST) + " && "
+                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && "
+                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && "
+                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-bash-env/package.json");
+    }
+
     /** 安装与当前 APK 一起签名、并由运行时清单固定摘要的 Agent RP 包。 */
     private void installBundledAgentRp() throws Exception {
-        File bundle = new File(proot.getRootfsDir(), "root/dsha-agent-rp.tgz");
-        if (bundle.getParentFile() != null) bundle.getParentFile().mkdirs();
-        try (java.io.InputStream input = appContext.getAssets().open(RuntimeManifest.AGENT_RP_ASSET);
-             java.io.FileOutputStream output = new java.io.FileOutputStream(bundle)) {
+        String bundle = bundledProfileAssetPath(RuntimeManifest.AGENT_RP_ASSET);
+        stagePinnedAsset(RuntimeManifest.AGENT_RP_ASSET, bundle,
+                RuntimeManifest.AGENT_RP_SHA256, "Agent RP");
+        runStep("安装 Agent RP " + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7), 99,
+                "dsh plugin --profile web add " + shellQuote(bundle) + " && " +
+                "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json");
+    }
+
+    /** 返回包管理清单可长期引用的 profile 私有制品路径。 */
+    private static String bundledProfileAssetPath(String assetName) {
+        return RuntimeManifest.BUNDLED_PROFILE_ASSET_DIR + "/" + assetName;
+    }
+
+    /** 把 APK asset 写入 rootfs 的固定 guest 路径并在安装前校验摘要。 */
+    private void stagePinnedAsset(String assetName, String guestPath, String expectedSha256,
+                                  String label) throws Exception {
+        if (!guestPath.startsWith("/root/")) {
+            throw new IllegalArgumentException("Bundled asset path must remain under /root");
+        }
+        File asset = new File(proot.getRootfsDir(), guestPath.substring(1));
+        if (asset.getParentFile() != null) asset.getParentFile().mkdirs();
+        try (java.io.InputStream input = appContext.getAssets().open(assetName);
+             java.io.FileOutputStream output = new java.io.FileOutputStream(asset)) {
             byte[] buffer = new byte[65536];
             int count;
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
         }
-        if (!proot.hasSha256(bundle, RuntimeManifest.AGENT_RP_SHA256)) {
+        if (!proot.hasSha256(asset, expectedSha256)) {
             //noinspection ResultOfMethodCallIgnored
-            bundle.delete();
-            throw new Exception("内置 Agent RP 包摘要不匹配");
+            asset.delete();
+            throw new Exception("内置 " + label + " asset 摘要不匹配");
         }
-        runStep("安装 Agent RP " + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7), 99,
-                "dsh plugin --profile web add /root/dsha-agent-rp.tgz && " +
-                "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
-                "rm -f /root/dsha-agent-rp.tgz");
     }
 
     // ================= 下载源：测速 + 用户自选 =================
@@ -858,7 +927,8 @@ public class HarnessController {
     /** WebUI 实际启动命令核心，始终显式监听 loopback。 */
     private String runCoreCommand() {
         int port = parsePort();
-        String opts = " --host 127.0.0.1";
+        String opts = " --patch " + shellQuote(RuntimeManifest.NATIVE_HOST_PATCH_GUEST)
+                + " --host 127.0.0.1";
         if (port != 3080) opts += " --port " + port;
         return "if command -v dsh >/dev/null 2>&1 && test -f \"$(command -v dsh)\"; then "
                 + "exec dsh web" + opts + " > ~/dsh-web.log 2>&1; "
@@ -946,7 +1016,7 @@ public class HarnessController {
                 getVersionName(),
                 BuildConfig.MOCK_RUNTIME ? "mock" : "real",
                 RuntimeManifest.DSH_VERSION);
-        NativeHostServer server = new NativeHostServer(manifest);
+        NativeHostServer server = new NativeHostServer(manifest, this::notifyStateListeners);
         server.start();
         NativeHostServer previous;
         synchronized (nativeHostLock) {
@@ -954,6 +1024,7 @@ public class HarnessController {
             nativeHost = server;
         }
         if (previous != null) previous.stop();
+        notifyStateListeners();
         return server;
     }
 
@@ -962,6 +1033,7 @@ public class HarnessController {
             if (nativeHost == expected) nativeHost = null;
         }
         expected.stop();
+        notifyStateListeners();
     }
 
     private void stopNativeHost() {
@@ -970,7 +1042,10 @@ public class HarnessController {
             server = nativeHost;
             nativeHost = null;
         }
-        if (server != null) server.stop();
+        if (server != null) {
+            server.stop();
+            notifyStateListeners();
+        }
     }
 
     public void stopWeb() {

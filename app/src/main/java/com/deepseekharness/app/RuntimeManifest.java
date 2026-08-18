@@ -13,6 +13,28 @@ public final class RuntimeManifest {
 
     public static final String DSH_VERSION = "0.1.0-rc.7";
     public static final String DSH_NPM_SPEC = "@deepseek-ai/dsh@" + DSH_VERSION;
+    public static final String NATIVE_HOST_SOURCE_COMMIT =
+            "68b3830f20d2066f28359a20c050266b0941bdf4";
+    public static final String NATIVE_HOST_PACKAGE_VERSION = "0.0.1-rc.1";
+    public static final String NATIVE_HOST_ASSET =
+            "dsh-native-host-0.0.1-rc.1.tgz";
+    public static final String NATIVE_HOST_SHA256 =
+            "ab21fd34d5296319420e3a3d97564d28024aeeba0e2bc207779e9d4c93fbdcf0";
+    public static final String NATIVE_HOST_HTTP_ASSET =
+            "dsh-native-host-http-0.0.1-rc.1.tgz";
+    public static final String NATIVE_HOST_HTTP_SHA256 =
+            "497f0af2dae417d0307e0002067e1e5557407a1fc432b1c3e34938f43a76bd92";
+    public static final String NATIVE_HOST_BASH_ENV_ASSET =
+            "dsh-native-host-bash-env-0.0.1-rc.1.tgz";
+    public static final String NATIVE_HOST_BASH_ENV_SHA256 =
+            "1792ac5928a46031e334ee23b2b5060303985d9f8f0f1968f62bfc1a2563335b";
+    public static final String NATIVE_HOST_PATCH_ASSET = "native-host.cordis.patch.yml";
+    public static final String NATIVE_HOST_PATCH_SHA256 =
+            "f3c59223422e0d430362944887db81b227fd43de5fbad4fc31187e0d92c41644";
+    public static final String BUNDLED_PROFILE_ASSET_DIR =
+            "/root/.dsh/profiles/web/.dsha-artifacts";
+    public static final String NATIVE_HOST_PATCH_GUEST =
+            "/root/.dsh/profiles/web/native-host.cordis.patch.yml";
     public static final String AGENT_RP_COMMIT =
             "6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb";
     public static final String AGENT_RP_ASSET =

@@ -11,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,22 +39,29 @@ public class NativeHostServerTest {
 
     @Test
     public void serverPublishesOnlyTheReadOnlyLoopbackManifest() throws Exception {
-        NativeHostServer server = new NativeHostServer(manifest());
+        AtomicInteger diagnosticRefreshes = new AtomicInteger();
+        NativeHostServer server = new NativeHostServer(
+                manifest(), diagnosticRefreshes::incrementAndGet);
         server.start();
         try {
             URI endpoint = URI.create(server.endpoint());
             assertEquals("127.0.0.1", endpoint.getHost());
             assertTrue(endpoint.getPort() > 0);
             assertTrue(server.isRunning());
+            assertEquals(0, server.manifestReadCount());
 
             Response manifestResponse = request(server.endpoint() + "/capabilities", "GET");
             assertEquals(200, manifestResponse.status);
             assertEquals("dsh.native-host",
                     new JSONObject(manifestResponse.body).getString("protocol"));
             assertNull(manifestResponse.allowOrigin);
+            assertEquals(1, server.manifestReadCount());
+            assertEquals(1, diagnosticRefreshes.get());
 
             assertEquals(404, request(server.endpoint() + "/missing", "GET").status);
             assertEquals(405, request(server.endpoint() + "/capabilities", "POST").status);
+            assertEquals(1, server.manifestReadCount());
+            assertEquals(1, diagnosticRefreshes.get());
         } finally {
             server.stop();
         }

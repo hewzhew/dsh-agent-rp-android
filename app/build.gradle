@@ -80,6 +80,10 @@ tasks.register('verifyRuntimePolicy') {
             'src/main/java/com/deepseekharness/app/NativeHostServer.java',
             'src/main/java/com/deepseekharness/app/RuntimeManifest.java',
             '../protocol/native-host-v1.schema.json',
+            'src/main/assets/native-host.cordis.patch.yml',
+            'src/main/assets/dsh-native-host-0.0.1-rc.1.tgz',
+            'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz',
+            'src/main/assets/dsh-native-host-bash-env-0.0.1-rc.1.tgz',
             'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
     doLast {
         def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
@@ -89,6 +93,7 @@ tasks.register('verifyRuntimePolicy') {
         def runtimeManifest = file('src/main/java/com/deepseekharness/app/RuntimeManifest.java').text
         def hostSchema = new groovy.json.JsonSlurper()
                 .parse(file('../protocol/native-host-v1.schema.json'))
+        def hostPatch = file('src/main/assets/native-host.cordis.patch.yml').text
         [
                 'curl -k',
                 '--host 0.0.0.0',
@@ -119,6 +124,12 @@ tasks.register('verifyRuntimePolicy') {
         if (!controller.contains('NativeHostManifest.ENV_ENDPOINT')) {
             throw new GradleException('DSH process must receive the native host endpoint')
         }
+        if (!controller.contains('RuntimeManifest.NATIVE_HOST_PATCH_GUEST')) {
+            throw new GradleException('DSH Web must load the Android-owned native host patch')
+        }
+        if (!controller.contains('RuntimeManifest.BUNDLED_PROFILE_ASSET_DIR')) {
+            throw new GradleException('Bundled profile dependencies must retain their local artifacts')
+        }
         if (controller.contains('DSH_NATIVE_HOST_TOKEN') || hostManifest.contains('TOKEN')) {
             throw new GradleException('Read-only discovery must not introduce an inherited bearer token')
         }
@@ -133,6 +144,16 @@ tasks.register('verifyRuntimePolicy') {
                 || !hostManifest.contains('PROTOCOL_VERSION = 1')) {
             throw new GradleException('Native host implementation and schema version diverged')
         }
+        if (!hostPatch.contains("name: '@deepseek-ai/dsh-native-host-http'")
+                || !hostPatch.contains("name: '@deepseek-ai/dsh-native-host-bash-env'")) {
+            throw new GradleException('Native host patch must load the provider and safe shell Consumer')
+        }
+        if (hostPatch.contains("name: '@deepseek-ai/dsh-native-host'")) {
+            throw new GradleException('Service Definition is a dependency, not an active plugin row')
+        }
+        if (!runtimeManifest.contains('68b3830f20d2066f28359a20c050266b0941bdf4')) {
+            throw new GradleException('Native host package provenance is missing from RuntimeManifest')
+        }
 
         [
                 'src/main/assets/install.sh',
@@ -144,11 +165,27 @@ tasks.register('verifyRuntimePolicy') {
             if (file(removed).exists()) throw new GradleException("Removed asset returned: ${removed}")
         }
 
-        def bundle = file('src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
-        def digest = java.security.MessageDigest.getInstance('SHA-256')
-                .digest(bundle.bytes).encodeHex().toString()
-        def expected = '9536a5a7f565f3089fde5b48b2ef6f259a343f1d9dca58dbfe824b1f1e9791c6'
-        if (digest != expected) throw new GradleException('Bundled Agent RP digest does not match RuntimeManifest')
+        [
+                'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz':
+                        '9536a5a7f565f3089fde5b48b2ef6f259a343f1d9dca58dbfe824b1f1e9791c6',
+                'src/main/assets/dsh-native-host-0.0.1-rc.1.tgz':
+                        'ab21fd34d5296319420e3a3d97564d28024aeeba0e2bc207779e9d4c93fbdcf0',
+                'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz':
+                        '497f0af2dae417d0307e0002067e1e5557407a1fc432b1c3e34938f43a76bd92',
+                'src/main/assets/dsh-native-host-bash-env-0.0.1-rc.1.tgz':
+                        '1792ac5928a46031e334ee23b2b5060303985d9f8f0f1968f62bfc1a2563335b',
+                'src/main/assets/native-host.cordis.patch.yml':
+                        'f3c59223422e0d430362944887db81b227fd43de5fbad4fc31187e0d92c41644'
+        ].each { path, expected ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+                    .digest(file(path).bytes).encodeHex().toString()
+            if (digest != expected) {
+                throw new GradleException("Pinned runtime asset digest mismatch: ${path}")
+            }
+            if (!runtimeManifest.contains(expected)) {
+                throw new GradleException("RuntimeManifest digest missing for pinned asset: ${path}")
+            }
+        }
     }
 }
 

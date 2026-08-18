@@ -9,6 +9,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Loopback transport for the versioned native-host capability manifest. */
 final class NativeHostServer {
@@ -18,6 +20,8 @@ final class NativeHostServer {
     private static final String MANIFEST_PATH = "/v1/capabilities";
 
     private final NativeHostManifest manifest;
+    private final Runnable manifestReadListener;
+    private final AtomicLong manifestReads = new AtomicLong();
     private ServerSocket server;
     private Thread thread;
 
@@ -27,7 +31,19 @@ final class NativeHostServer {
      * @param manifest discovery information returned to DSH
      */
     NativeHostServer(NativeHostManifest manifest) {
-        this.manifest = manifest;
+        this(manifest, () -> { });
+    }
+
+    /**
+     * Creates a server with a diagnostic callback after each complete manifest response.
+     *
+     * @param manifest discovery information returned to DSH
+     * @param manifestReadListener callback that refreshes host diagnostics
+     */
+    NativeHostServer(NativeHostManifest manifest, Runnable manifestReadListener) {
+        this.manifest = Objects.requireNonNull(manifest, "manifest");
+        this.manifestReadListener = Objects.requireNonNull(
+                manifestReadListener, "manifestReadListener");
     }
 
     /** Starts the server on an ephemeral loopback port. */
@@ -57,6 +73,11 @@ final class NativeHostServer {
     /** @return whether the loopback listener is active */
     synchronized boolean isRunning() {
         return server != null && !server.isClosed() && thread != null && thread.isAlive();
+    }
+
+    /** @return number of complete manifest responses served during this listener lifetime */
+    long manifestReadCount() {
+        return manifestReads.get();
     }
 
     /** Stops the listener and invalidates its ephemeral endpoint. */
@@ -108,6 +129,12 @@ final class NativeHostServer {
             return;
         }
         writeResponse(client.getOutputStream(), 200, "OK", manifest.toJson(), null);
+        manifestReads.incrementAndGet();
+        try {
+            manifestReadListener.run();
+        } catch (RuntimeException ignored) {
+            // Diagnostics cannot invalidate a response that was already sent successfully.
+        }
     }
 
     private boolean readHeaders(BufferedReader input, int consumed) throws IOException {

@@ -34,7 +34,7 @@ public class LaunchFragment extends Fragment {
     private HarnessController c;
     private WebView webView;
     private FrameLayout previewContainer;
-    private TextView statusText;
+    private TextView statusText, nativeHostStatusText;
     private Button startBtn, restartBtn, stopBtn;
     private LinearLayout controls;
     private boolean fullscreen = false;
@@ -139,6 +139,7 @@ public class LaunchFragment extends Fragment {
         c = HarnessController.get(requireContext());
         previewContainer = view.findViewById(R.id.previewContainer);
         statusText = view.findViewById(R.id.launch_status);
+        nativeHostStatusText = view.findViewById(R.id.native_host_status);
         startBtn = view.findViewById(R.id.launch_start);
         restartBtn = view.findViewById(R.id.launch_open);
         stopBtn = view.findViewById(R.id.launch_stop);
@@ -204,6 +205,7 @@ public class LaunchFragment extends Fragment {
         } else {
             statusText.setText("提示：先到「安装」页完成安装，再回到这里启动。");
         }
+        refreshNativeHostStatus();
     }
 
     /** 轮询检测 WebUI 就绪（HTTP 200），就绪后自动打开预览 */
@@ -275,6 +277,7 @@ public class LaunchFragment extends Fragment {
         backCallback.setEnabled(true);
         controls.setVisibility(View.GONE);
         statusText.setVisibility(View.GONE);
+        nativeHostStatusText.setVisibility(View.GONE);
         if (getActivity() instanceof MainActivity) {
             ((MainActivity) getActivity()).setBottomNavVisible(false);
         }
@@ -295,6 +298,7 @@ public class LaunchFragment extends Fragment {
         backCallback.setEnabled(false);
         controls.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.VISIBLE);
+        nativeHostStatusText.setVisibility(View.VISIBLE);
         if (getActivity() instanceof MainActivity) {
             ((MainActivity) getActivity()).setBottomNavVisible(true);
         }
@@ -318,12 +322,19 @@ public class LaunchFragment extends Fragment {
 
     private void refreshFromState() {
         if (!isAdded()) return;
+        refreshNativeHostStatus();
         if (c.getError() != null && !c.getError().isEmpty()) {
             statusText.setText(c.getError());
         } else if (c.getMessage() != null && !c.getMessage().isEmpty()) {
             statusText.setText(c.getMessage());
         } else if (c.isBusy()) {
             statusText.setText(c.getStage());
+        }
+    }
+
+    private void refreshNativeHostStatus() {
+        if (nativeHostStatusText != null) {
+            nativeHostStatusText.setText(c.getNativeHostStatus());
         }
     }
 }
