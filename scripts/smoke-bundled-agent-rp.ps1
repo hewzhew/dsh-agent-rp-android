@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$SourceDshRoot,
+    [string]$BrowserExecutable,
     [int]$Port = 3093
 )
 
@@ -15,10 +16,18 @@ $AndroidRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $RuntimeManifest = Join-Path $AndroidRoot 'app\src\main\java\com\deepseekharness\app\RuntimeManifest.java'
 $BuildRoot = [System.IO.Path]::GetFullPath((Join-Path $AndroidRoot 'build'))
 $SmokeRoot = [System.IO.Path]::GetFullPath((Join-Path $BuildRoot 'bundled-agent-rp-smoke'))
+$BehaviorSmoke = Join-Path $PSScriptRoot 'verify-bundled-agent-rp.mjs'
+$ClientSmoke = Join-Path $PSScriptRoot 'verify-bundled-agent-rp-client.mjs'
 $Node = (Get-Command node -ErrorAction Stop).Source
 
 if (-not (Test-Path -LiteralPath $RuntimeManifest -PathType Leaf)) {
     throw "Android runtime manifest not found: $RuntimeManifest"
+}
+if (-not (Test-Path -LiteralPath $BehaviorSmoke -PathType Leaf)) {
+    throw "Bundled Agent RP behavior smoke not found: $BehaviorSmoke"
+}
+if (-not (Test-Path -LiteralPath $ClientSmoke -PathType Leaf)) {
+    throw "Bundled Agent RP Web client smoke not found: $ClientSmoke"
 }
 if ((Split-Path -Parent $SmokeRoot) -ne $BuildRoot) {
     throw "Smoke directory escaped the Android build directory: $SmokeRoot"
@@ -65,43 +74,20 @@ function Test-ManifestVersion([string]$Path, [string]$ExpectedVersion) {
     }
 }
 
-function Invoke-SmokeJson(
-    [string]$Uri,
-    [string]$Origin,
-    [string]$Method = 'GET',
-    [object]$Body = $null
-) {
-    $arguments = @{
-        UseBasicParsing = $true
-        Uri = $Uri
-        Method = $Method
-        TimeoutSec = 10
-        Headers = @{ accept = 'application/json'; origin = $Origin }
+function Resolve-SmokeBrowser {
+    if ($BrowserExecutable) {
+        return (Resolve-Path -LiteralPath $BrowserExecutable).Path
     }
-    if ($null -ne $Body) {
-        $arguments.ContentType = 'application/json'
-        $arguments.Body = [System.Text.Encoding]::UTF8.GetBytes(
-            ($Body | ConvertTo-Json -Depth 16 -Compress))
+    $candidates = @(
+        'C:\Program Files\Google\Chrome\Application\chrome.exe',
+        'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+        'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'
+    )
+    $candidate = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($null -eq $candidate) {
+        throw 'Chrome or Edge is required to verify the bundled Agent RP Web client.'
     }
-    $response = Invoke-WebRequest @arguments
-    if ($response.StatusCode -ne 200 -or
-            $response.Headers['Content-Type'] -notlike 'application/json*') {
-        throw "Smoke request did not return JSON success: $Method $Uri"
-    }
-    return $response.Content | ConvertFrom-Json
-}
-
-function Invoke-SmokeRpc([string]$Origin, [string]$Method, [object]$Payload) {
-    $envelope = Invoke-SmokeJson -Uri "$Origin/api/$Method" -Origin $Origin -Method 'POST' -Body ([ordered]@{
-        type = 'client-request'
-        rpcId = "bundled-agent-rp-$Method"
-        method = $Method
-        payload = $Payload
-    })
-    if ($envelope.result.ok -ne $true) {
-        throw "DSH RPC failed during bundled Agent RP smoke: $Method - $($envelope.result.error.message)"
-    }
-    return $envelope.result.value
+    return $candidate
 }
 
 if (Test-SmokePortInUse) {
@@ -120,6 +106,7 @@ $ActualHash = (Get-FileHash -LiteralPath $Asset -Algorithm SHA256).Hash.ToLowerI
 if ($ActualHash -ne $ExpectedHash) {
     throw "Bundled Agent RP digest mismatch: expected $ExpectedHash, received $ActualHash"
 }
+$Browser = Resolve-SmokeBrowser
 
 if (Test-Path -LiteralPath $SmokeRoot) {
     Remove-Item -LiteralPath $SmokeRoot -Recurse -Force
@@ -224,91 +211,52 @@ try {
         throw "Bundled Agent RP endpoint did not become ready within 90 seconds: $Endpoint"
     }
 
-    $SelectedGreeting = 'The reusable character resource is ready.'
-    $Card = [ordered]@{
-        spec = 'chara_card_v2'
-        spec_version = '2.0'
-        data = [ordered]@{
-            name = 'Android assembly smoke'
-            description = 'Synthetic SillyTavern card used only inside an isolated smoke profile.'
-            personality = 'Deterministic.'
-            scenario = 'Bundled runtime verification.'
-            first_mes = 'Agent RP is running independently.'
-            mes_example = ''
-            creator_notes = ''
-            system_prompt = ''
-            post_history_instructions = ''
-            alternate_greetings = @($SelectedGreeting)
-            tags = @('smoke')
-            creator = 'dsh-android'
-            character_version = '1.0'
-            extensions = [ordered]@{}
-        }
+    $WorkspacePath = Join-Path $SmokeRoot 'workspace'
+    $BehaviorLog = Join-Path $Logs 'behavior.log'
+    & $Node $BehaviorSmoke --origin $Origin --workspace $WorkspacePath *> $BehaviorLog
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Bundled Agent RP Tavern behavior smoke failed.'
     }
-    $Import = Invoke-SmokeJson -Uri "$Endpoint/import?filename=android-assembly-smoke.json" `
-        -Origin $Origin -Method 'POST' -Body $Card
-    if ($Import.format -ne 0 -or $Import.outcome -ne 'created' -or
-            $Import.entry.name -ne 'Android assembly smoke' -or
-            -not ($Import.entry.id -is [string])) {
-        throw 'Bundled Agent RP could not import a synthetic SillyTavern character resource.'
-    }
-    $CharacterId = $Import.entry.id
-    $Library = Invoke-SmokeJson -Uri $Endpoint -Origin $Origin
-    if (-not @($Library.entries | Where-Object { $_.id -eq $CharacterId })) {
-        throw 'Imported SillyTavern character was not retained in the Agent RP library.'
+    $Behavior = Get-Content -Raw -LiteralPath $BehaviorLog | ConvertFrom-Json
+    if ($Behavior.format -ne 0 -or $Behavior.worldInfoEntries -ne 1 -or
+            @($Behavior.launchedSessions).Count -ne 2) {
+        throw 'Bundled Agent RP behavior smoke returned an invalid summary.'
     }
 
-    $WorkspacePath = Join-Path $SmokeRoot 'workspace'
-    New-Item -ItemType Directory -Path $WorkspacePath | Out-Null
-    $Workspace = Invoke-SmokeRpc -Origin $Origin -Method 'workspace.create' -Payload ([ordered]@{
-        path = $WorkspacePath
-    })
-    $WorkspaceId = $Workspace.workspace.workspaceId
-    if (-not ($WorkspaceId -is [string]) -or $WorkspaceId -eq '') {
-        throw 'Bundled DSH did not create the isolated smoke Workspace.'
+    $BrowserProfile = Join-Path $SmokeRoot 'chromium-profile'
+    $ClientLog = Join-Path $Logs 'client.log'
+    $BrowserTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    & $Node $ClientSmoke --origin $Origin --browser $Browser --profile $BrowserProfile *> $ClientLog
+    $BrowserTimer.Stop()
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Bundled Agent RP Web client browser probe failed.'
     }
-    $SourceSession = Invoke-SmokeRpc -Origin $Origin -Method 'session.create' -Payload ([ordered]@{
-        workspaceId = $WorkspaceId
-    })
-    if (-not ($SourceSession.sessionId -is [string]) -or $SourceSession.sessionId -eq '') {
-        throw 'Bundled DSH did not create the source Session for Agent RP launch.'
-    }
-    $Launch = Invoke-SmokeJson -Uri "$Origin/api/agent-rp/sessions" -Origin $Origin -Method 'POST' -Body ([ordered]@{
-        format = 0
-        sourceSessionId = $SourceSession.sessionId
-        kind = 'character'
-        characterId = $CharacterId
-        greetingIndex = 1
-    })
-    if ($Launch.format -ne 0 -or -not ($Launch.sessionId -is [string]) -or
-            $Launch.sessionId -eq '' -or $Launch.title -ne 'Android assembly smoke') {
-        throw 'Bundled Agent RP did not launch a Session from the retained character resource.'
-    }
-    $History = Invoke-SmokeRpc -Origin $Origin -Method 'session.history' -Payload ([ordered]@{
-        sessionId = $Launch.sessionId
-    })
-    $EventTypes = @($History.events | ForEach-Object { $_.event.type })
-    $AssistantTexts = @($History.events |
-        Where-Object { $_.event.type -eq 'assistant/message' } |
-        ForEach-Object { $_.event.data.message.content } |
-        Where-Object { $_.type -eq 'text' } |
-        ForEach-Object { $_.text })
-    if ($EventTypes -notcontains 'agent-rp/character-card-seed' -or
-            $AssistantTexts -notcontains $SelectedGreeting) {
-        throw 'Launched Agent RP Session did not retain its character seed and selected greeting.'
+    $Client = Get-Content -Raw -LiteralPath $ClientLog | ConvertFrom-Json
+    if ($Client.format -ne 0 -or $Client.destination -ne $true -or $Client.workbench -ne $true -or
+            $Client.sidebarSlot -ne 'footer-action') {
+        throw 'Published DSH did not mount the Agent RP Web client from the APK bundle.'
     }
 
     $Timer.Stop()
     Write-Host "Bundled Agent RP smoke passed: $ExpectedVersion"
     Write-Host "DSH runtime: $DshRuntimeLabel"
     Write-Host "Endpoint: $Endpoint"
-    Write-Host "Profile install + cold start + character Session launch: $($Timer.ElapsedMilliseconds) ms"
+    Write-Host "Web client DOM ready: $($BrowserTimer.ElapsedMilliseconds) ms"
+    Write-Host "Profile install + cold start + Tavern migration launches: $($Timer.ElapsedMilliseconds) ms"
     Write-Host "Logs: $Logs"
 } catch {
     $Timer.Stop()
     $ServerError = Join-Path $Logs 'server.error.log'
     if (Test-Path -LiteralPath $ServerError) {
         Write-Error ((Get-Content -LiteralPath $ServerError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
+    }
+    $BehaviorError = Join-Path $Logs 'behavior.log'
+    if (Test-Path -LiteralPath $BehaviorError) {
+        Write-Error ((Get-Content -LiteralPath $BehaviorError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
+    }
+    $ClientError = Join-Path $Logs 'client.log'
+    if (Test-Path -LiteralPath $ClientError) {
+        Write-Error ((Get-Content -LiteralPath $ClientError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
     }
     throw
 } finally {
