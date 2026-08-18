@@ -219,21 +219,28 @@ try {
     }
     $Behavior = Get-Content -Raw -LiteralPath $BehaviorLog | ConvertFrom-Json
     if ($Behavior.format -ne 0 -or $Behavior.worldInfoEntries -ne 1 -or
-            @($Behavior.launchedSessions).Count -ne 2) {
+            @($Behavior.launchedSessions).Count -ne 2 -or
+            -not ($Behavior.sourceSessionId -is [string]) -or
+            -not ($Behavior.characterId -is [string]) -or
+            -not ($Behavior.presetId -is [string]) -or
+            -not ($Behavior.selectedGreeting -is [string])) {
         throw 'Bundled Agent RP behavior smoke returned an invalid summary.'
     }
 
     $BrowserProfile = Join-Path $SmokeRoot 'chromium-profile'
     $ClientLog = Join-Path $Logs 'client.log'
     $BrowserTimer = [System.Diagnostics.Stopwatch]::StartNew()
-    & $Node $ClientSmoke --origin $Origin --browser $Browser --profile $BrowserProfile *> $ClientLog
+    & $Node $ClientSmoke --origin $Origin --browser $Browser --profile $BrowserProfile `
+        --source-session $Behavior.sourceSessionId --character-id $Behavior.characterId `
+        --preset-id $Behavior.presetId --expected-greeting $Behavior.selectedGreeting *> $ClientLog
     $BrowserTimer.Stop()
     if ($LASTEXITCODE -ne 0) {
         throw 'Bundled Agent RP Web client browser probe failed.'
     }
     $Client = Get-Content -Raw -LiteralPath $ClientLog | ConvertFrom-Json
     if ($Client.format -ne 0 -or $Client.destination -ne $true -or $Client.workbench -ne $true -or
-            $Client.sidebarSlot -ne 'footer-action') {
+            $Client.sidebarSlot -ne 'footer-action' -or $Client.roleplayLaunch -ne $true -or
+            -not ($Client.sessionId -is [string])) {
         throw 'Published DSH did not mount the Agent RP Web client from the APK bundle.'
     }
 

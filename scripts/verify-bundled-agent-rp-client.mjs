@@ -16,6 +16,10 @@ if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.pat
 }
 const browserExecutable = resolve(argument('--browser'))
 const browserProfile = resolve(argument('--profile'))
+const sourceSessionId = argument('--source-session')
+const characterId = argument('--character-id')
+const presetId = argument('--preset-id')
+const expectedGreeting = argument('--expected-greeting')
 await mkdir(browserProfile, { recursive: true })
 const runtimeSignals = []
 const networkSignals = []
@@ -156,6 +160,42 @@ async function waitForExpression(cdp, sessionId, expression, label) {
   throw new Error(`Published Web client did not render ${label}: ${diagnostic}; signals=${JSON.stringify(runtimeSignals)}; network=${JSON.stringify(networkSignals)}`)
 }
 
+async function rpc(method, payload) {
+  const response = await fetch(new URL(`/api/${method}`, origin), {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      origin: origin.origin,
+    },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: `bundled-agent-rp-client-${method}`,
+      method,
+      payload,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const envelope = await response.json()
+  if (!response.ok || envelope.result?.ok !== true) {
+    throw new Error(`${method} failed: ${envelope.result?.error?.message ?? response.status}`)
+  }
+  return envelope.result.value
+}
+
+function eventOfType(events, type) {
+  const event = events.find(candidate => candidate.type === type)
+  assert.ok(event, `Session history is missing ${type}`)
+  return event
+}
+
+function messageTexts(events, type) {
+  return events.filter(event => event.type === type)
+    .flatMap(event => event.data?.message?.content ?? event.data?.content ?? [])
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+}
+
 const browser = spawn(browserExecutable, [
   '--headless=new',
   '--disable-gpu',
@@ -186,8 +226,10 @@ try {
       runtimeSignals.push(text)
     }
     if (message.method === 'Log.entryAdded' && message.params?.entry?.level === 'error') {
-      errors.push(message.params.entry.text)
-      runtimeSignals.push(message.params.entry.text)
+      const entry = message.params.entry
+      const text = entry.url === undefined ? entry.text : `${entry.text} (${entry.url})`
+      errors.push(text)
+      runtimeSignals.push(text)
     }
     if (message.method === 'Runtime.consoleAPICalled'
       && (message.params?.type === 'error' || message.params?.type === 'warning')) {
@@ -320,11 +362,143 @@ try {
     : Math.min(56, widestLeftWithUsableContent)
   assert.ok(Math.abs(geometry.drawerLeft - expectedDrawerLeft) <= 1,
     `Agent RP drawer started at ${geometry.drawerLeft}, expected ${expectedDrawerLeft}`)
-  if (errors.length > 0) throw new Error(`Web client reported runtime errors: ${errors.join(' | ')}`)
+
+  await evaluate(cdp, sessionId, `document
+    .querySelector('button[aria-label="关闭 Agent RP 工作台"]')?.click()`)
+  await waitForExpression(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-workbench]') === null",
+    'the Agent RP workbench closing before native New Session',
+  )
+  assert.equal(await evaluate(cdp, sessionId, `(() => {
+    const button = [...document.querySelectorAll('button')]
+      .find(candidate => candidate.getAttribute('aria-label') === '新建会话')
+    button?.click()
+    return button !== undefined
+  })()`), true)
+  await waitForExpression(cdp, sessionId, `(() => {
+    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
+    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
+    return sessions?.list?.getSnapshot?.().current === ${JSON.stringify(sourceSessionId)}
+  })()`, 'the native New Session action selecting the retained blank Session')
+
+  await evaluate(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-action=\"open-workbench\"]')?.click()",
+  )
+  await waitForExpression(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-workbench]') !== null",
+    'the Agent RP workbench reopening for roleplay launch',
+  )
+  await waitForExpression(cdp, sessionId, `(() => {
+    const access = document.querySelector('[data-agent-rp-workspace-access]')
+    const toggle = document.querySelector('[data-agent-rp-action="toggle-workspace-access"]')
+    return access?.getAttribute('data-agent-rp-workspace-enabled') === 'true'
+      || (toggle instanceof HTMLButtonElement && !toggle.disabled)
+  })()`, 'the Agent RP workspace access control')
+  await evaluate(cdp, sessionId, `(() => {
+    const access = document.querySelector('[data-agent-rp-workspace-access]')
+    if (access?.getAttribute('data-agent-rp-workspace-enabled') === 'true') return false
+    const toggle = document.querySelector('[data-agent-rp-action="toggle-workspace-access"]')
+    if (toggle instanceof HTMLButtonElement && !toggle.disabled) toggle.click()
+    return true
+  })()`)
+  await waitForExpression(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-workspace-access]')?.getAttribute('data-agent-rp-workspace-enabled') === 'true'",
+    'Agent RP access enabled for the current Workspace',
+  )
+  await waitForExpression(cdp, sessionId, `(() => {
+    const button = document.querySelector('[data-agent-rp-action="open-character-library"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+      && button.getAttribute('data-agent-rp-source-session') === ${JSON.stringify(sourceSessionId)}
+  })()`, 'the character chooser enabled for the blank Session')
+  await evaluate(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-action=\"open-character-library\"]')?.click()",
+  )
+  await waitForExpression(cdp, sessionId, `document
+    .querySelector('[data-agent-rp-character-launcher]')
+    ?.getAttribute('data-agent-rp-selected-character-id') === ${JSON.stringify(characterId)}`,
+  'the imported character selected in the launcher')
+  assert.equal(await evaluate(cdp, sessionId, `(() => {
+    const launcher = document.querySelector('[data-agent-rp-character-launcher]')
+    const button = [...(launcher?.querySelectorAll('button') ?? [])]
+      .find(candidate => candidate.textContent?.includes('备选开场 1'))
+    button?.click()
+    return button !== undefined
+  })()`), true)
+  await waitForExpression(cdp, sessionId, `(() => {
+    const launcher = document.querySelector('[data-agent-rp-character-launcher]')
+    return [...(launcher?.querySelectorAll('button') ?? [])]
+      .some(candidate => candidate.textContent?.includes('备选开场 1')
+        && candidate.getAttribute('aria-pressed') === 'true')
+  })()`, 'the alternate greeting selected')
+  assert.equal(await evaluate(cdp, sessionId, `(() => {
+    const select = document.querySelector('select#agent-rp-session-preset')
+    if (!(select instanceof HTMLSelectElement)) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    setter?.call(select, ${JSON.stringify(presetId)})
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), true)
+  await waitForExpression(cdp, sessionId, `document
+    .querySelector('[data-agent-rp-character-launcher]')
+    ?.getAttribute('data-agent-rp-selected-preset-id') === ${JSON.stringify(presetId)}`,
+  'the imported preset selected for the roleplay launch')
+  await waitForExpression(cdp, sessionId, `(() => {
+    const button = document.querySelector('[data-agent-rp-start-readiness]')
+    return button instanceof HTMLButtonElement && !button.disabled
+      && button.getAttribute('data-agent-rp-start-action') === 'start'
+  })()`, 'the roleplay launch action becoming ready')
+  await evaluate(
+    cdp,
+    sessionId,
+    "document.querySelector('[data-agent-rp-start-readiness]')?.click()",
+  )
+  await waitForExpression(cdp, sessionId, `(() => {
+    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
+    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
+    const current = sessions?.list?.getSnapshot?.().current
+    return typeof current === 'string' && current !== ${JSON.stringify(sourceSessionId)}
+      && document.querySelector('[data-agent-rp-character-launcher]') === null
+  })()`, 'the UI-launched roleplay Session')
+  const launchedSessionId = await evaluate(cdp, sessionId, `(() => {
+    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
+    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
+    return sessions?.list?.getSnapshot?.().current
+  })()`)
+  assert.equal(typeof launchedSessionId, 'string')
+  await waitForExpression(
+    cdp,
+    sessionId,
+    `document.body?.innerText?.includes(${JSON.stringify(expectedGreeting)}) === true`,
+    'the selected greeting in the conversation UI',
+  )
+  const history = await rpc('session.history', { sessionId: launchedSessionId })
+  assert.ok(Array.isArray(history.events), 'session.history returned no UI-launched events')
+  const events = history.events.map(item => item.event)
+  const characterSeed = eventOfType(events, 'agent-rp/character-card-seed')
+  assert.equal(characterSeed.data?.source?.characterLibraryId, characterId)
+  assert.equal(characterSeed.data?.meta?.result?.selectedGreeting, expectedGreeting)
+  assert.equal(characterSeed.data?.meta?.raw?.data?.character_book?.entries?.length, 1)
+  assert.equal(eventOfType(events, 'agent-rp/sillytavern-preset-seed').data?.libraryId, presetId)
+  assert.ok(messageTexts(events, 'assistant/message').includes(expectedGreeting))
+  if (errors.length > 0) {
+    throw new Error(`Web client reported runtime errors: ${errors.join(' | ')}; network=${JSON.stringify(networkSignals)}`)
+  }
   process.stdout.write(`${JSON.stringify({
     format: 0,
     destination: true,
     workbench: true,
+    roleplayLaunch: true,
+    sessionId: launchedSessionId,
     sidebarSlot,
     drawerLeft: geometry.drawerLeft,
   })}\n`)

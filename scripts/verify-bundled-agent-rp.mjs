@@ -258,5 +258,8 @@ process.stdout.write(`${JSON.stringify({
   worldInfoEntries: worldInfo.page.total,
   presetId,
   chatId,
+  workspaceId: workspace.workspace.workspaceId,
+  sourceSessionId: sourceSession.sessionId,
+  selectedGreeting,
   launchedSessions: [characterLaunch.sessionId, chatLaunch.sessionId],
 })}\n`)
