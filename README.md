@@ -28,7 +28,7 @@
 
 ## 本地构建
 
-需要 JDK 21、Android SDK Platform 36 与 Build Tools 34。项目自带 Gradle 8.14.3 Wrapper，不包含本机 SDK/JDK 绝对路径。
+需要 JDK 17 或 21、Android SDK Platform 36 与 Build Tools 35.0.0。项目自带 Gradle 8.14.3 Wrapper，不包含本机 SDK/JDK 绝对路径。
 
 ```powershell
 $env:JAVA_HOME = "<JDK 21>"
