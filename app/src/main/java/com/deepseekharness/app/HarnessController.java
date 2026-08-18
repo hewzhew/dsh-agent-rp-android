@@ -391,10 +391,10 @@ public class HarnessController {
                     "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
                     "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && " +
                     "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && " +
-                    "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-bash-env/package.json && " +
+                    "test -f /root/.dsh/profiles/web/node_modules/@dsh-mobile/native-host-shell-env-rc7/package.json && " +
                     "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET) + " && " +
                     "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET) + " && " +
-                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET) + " && " +
+                    "test -f " + bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET) + " && " +
                     "test -f " + bundledProfileAssetPath(RuntimeManifest.AGENT_RP_ASSET) + " && " +
                     "test -f " + RuntimeManifest.NATIVE_HOST_PATCH_GUEST + " && " +
                     "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
@@ -679,29 +679,119 @@ public class HarnessController {
         setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
     }
 
-    /** 安装 APK 固定的 Native Host Service Definition、provider、Consumer 与组合 patch。 */
+    /** 安装与固定 DSH 版本匹配的 Native Host Service Definition、provider、Consumer 与组合 patch。 */
     private void installBundledNativeHost() throws Exception {
+        removeStaleNativeHostPackages();
+        stageBundledNativeHostPackages();
+        stageBundledNativeHostPatch();
+        runStep("安装 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 99,
+                bundledNativeHostInstallCommand());
+    }
+
+    /** 把 Native Host 的完整运行依赖写入 profile 私有制品目录。 */
+    private void stageBundledNativeHostPackages() throws Exception {
         String seam = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET);
         String provider = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET);
-        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET);
-        String patch = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_PATCH_ASSET);
+        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET);
         stagePinnedAsset(RuntimeManifest.NATIVE_HOST_ASSET, seam,
                 RuntimeManifest.NATIVE_HOST_SHA256, "Native Host Service Definition");
         stagePinnedAsset(RuntimeManifest.NATIVE_HOST_HTTP_ASSET, provider,
                 RuntimeManifest.NATIVE_HOST_HTTP_SHA256, "Native Host HTTP provider");
-        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_BASH_ENV_ASSET, consumer,
-                RuntimeManifest.NATIVE_HOST_BASH_ENV_SHA256, "Native Host bash Consumer");
-        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_PATCH_ASSET, patch,
-                RuntimeManifest.NATIVE_HOST_PATCH_SHA256, "Native Host composition patch");
-        runStep("安装 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 99,
-                "dsh plugin --profile web add " + shellQuote(seam)
-                        + " " + shellQuote(provider)
-                        + " " + shellQuote(consumer) + " && "
-                        + "install -m 600 " + shellQuote(patch) + " "
-                        + shellQuote(RuntimeManifest.NATIVE_HOST_PATCH_GUEST) + " && "
-                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && "
-                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && "
-                        + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-bash-env/package.json");
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET, consumer,
+                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256,
+                "DSH rc.7 Native Host shell Consumer");
+    }
+
+    /** 返回一次性安装完整 Native Host 依赖闭包的命令。 */
+    private String bundledNativeHostInstallCommand() {
+        String seam = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET);
+        String provider = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET);
+        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET);
+        return "dsh plugin --profile web add " + shellQuote(seam)
+                + " " + shellQuote(provider)
+                + " " + shellQuote(consumer) + " && "
+                + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && "
+                + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && "
+                + "test -f /root/.dsh/profiles/web/node_modules/@dsh-mobile/native-host-shell-env-rc7/package.json";
+    }
+
+    /** 覆盖更新后按版本补齐新增的 Native Host 包，已有正确版本时不运行包管理器。 */
+    private void ensureBundledNativeHost() throws Exception {
+        stageBundledNativeHostPatch();
+        removeStaleNativeHostPackages();
+        if (bundledNativeHostPackagesReady()) return;
+        setProgress("正在补齐 Native Host 运行依赖", 5);
+        stageBundledNativeHostPackages();
+        runStep("正在迁移 Native Host " + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION, 10,
+                bundledNativeHostInstallCommand());
+    }
+
+    private boolean bundledNativeHostPackagesReady() {
+        String version = RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION;
+        return profilePackageMatches("@deepseek-ai/dsh-native-host", version)
+                && profilePackageMatches("@deepseek-ai/dsh-native-host-http", version)
+                && profilePackageMatches("@dsh-mobile/native-host-shell-env-rc7",
+                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION);
+    }
+
+    /** 删除本预览版曾错误加入 profile 的跨版本 Native Host 依赖。 */
+    private void removeStaleNativeHostPackages() throws Exception {
+        java.util.ArrayList<String> packages = new java.util.ArrayList<>();
+        java.util.ArrayList<String> assets = new java.util.ArrayList<>();
+        String staleBashEnv = "dsh-bash-env-0.0.1-rc.1.tgz";
+        String staleConsumer = "dsh-native-host-bash-env-0.0.1-rc.1.tgz";
+        if (profileDependencyMatches("@deepseek-ai/dsh-bash-env",
+                "file:" + bundledProfileAssetPath(staleBashEnv))) {
+            packages.add("@deepseek-ai/dsh-bash-env");
+            assets.add(bundledProfileAssetPath(staleBashEnv));
+        }
+        if (profileDependencyMatches("@deepseek-ai/dsh-native-host-bash-env",
+                "file:" + bundledProfileAssetPath(staleConsumer))) {
+            packages.add("@deepseek-ai/dsh-native-host-bash-env");
+            assets.add(bundledProfileAssetPath(staleConsumer));
+        }
+        if (packages.isEmpty()) return;
+        StringBuilder command = new StringBuilder("dsh plugin --profile web remove");
+        for (String packageName : packages) command.append(' ').append(shellQuote(packageName));
+        command.append(" && rm -f");
+        for (String asset : assets) command.append(' ').append(shellQuote(asset));
+        runStep("清理不匹配当前 DSH 的 Native Host 依赖", 4, command.toString());
+    }
+
+    private boolean profileDependencyMatches(String packageName, String expectedSpec) {
+        File manifest = new File(proot.getRootfsDir(), "root/.dsh/profiles/web/package.json");
+        org.json.JSONObject profile = readJsonManifest(manifest);
+        org.json.JSONObject dependencies = profile == null ? null : profile.optJSONObject("dependencies");
+        return dependencies != null && expectedSpec.equals(dependencies.optString(packageName));
+    }
+
+    /** 检查 Web profile 中包清单的精确版本。 */
+    private boolean profilePackageMatches(String packageName, String expectedVersion) {
+        File manifest = new File(proot.getRootfsDir(),
+                "root/.dsh/profiles/web/node_modules/" + packageName + "/package.json");
+        org.json.JSONObject packageManifest = readJsonManifest(manifest);
+        return packageManifest != null && expectedVersion.equals(packageManifest.optString("version"));
+    }
+
+    private org.json.JSONObject readJsonManifest(File manifest) {
+        if (!manifest.isFile()) return null;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new java.io.FileInputStream(manifest), StandardCharsets.UTF_8))) {
+            StringBuilder json = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) json.append(line);
+            return new org.json.JSONObject(json.toString());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 把当前 APK 固定的组合 patch 同步到 DSH Web profile。 */
+    private void stageBundledNativeHostPatch() throws Exception {
+        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_PATCH_ASSET,
+                RuntimeManifest.NATIVE_HOST_PATCH_GUEST,
+                RuntimeManifest.NATIVE_HOST_PATCH_SHA256,
+                "Native Host composition patch");
     }
 
     /** 安装与当前 APK 一起签名、并由运行时清单固定摘要的 Agent RP 包。 */
@@ -966,6 +1056,7 @@ public class HarnessController {
             try {
                 setProgress("正在启动 Web UI", 0);
                 proot.ensureRuntimeFiles();
+                ensureBundledNativeHost();
                 host = startNativeHost();
                 if (webGeneration.get() != generation) return;
                 Process p = proot.execRootfs(startWebCommand(), webEnvironment(host));

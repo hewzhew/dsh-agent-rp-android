@@ -24,13 +24,14 @@ public final class RuntimeManifest {
             "dsh-native-host-http-0.0.1-rc.1.tgz";
     public static final String NATIVE_HOST_HTTP_SHA256 =
             "497f0af2dae417d0307e0002067e1e5557407a1fc432b1c3e34938f43a76bd92";
-    public static final String NATIVE_HOST_BASH_ENV_ASSET =
-            "dsh-native-host-bash-env-0.0.1-rc.1.tgz";
-    public static final String NATIVE_HOST_BASH_ENV_SHA256 =
-            "1792ac5928a46031e334ee23b2b5060303985d9f8f0f1968f62bfc1a2563335b";
+    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION = "0.1.0-rc.7.1";
+    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET =
+            "dsh-mobile-native-host-shell-env-rc7-0.1.0-rc.7.1.tgz";
+    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256 =
+            "57b380b0f76e4dda9dfdf3d50b25f3b2588826b2bc3d3543a77d8559f33d807f";
     public static final String NATIVE_HOST_PATCH_ASSET = "native-host.cordis.patch.yml";
     public static final String NATIVE_HOST_PATCH_SHA256 =
-            "f3c59223422e0d430362944887db81b227fd43de5fbad4fc31187e0d92c41644";
+            "759f7030b1286d1a2be827860d08ab862c09701acc2f4a72d8b903f1727ca9e7";
     public static final String BUNDLED_PROFILE_ASSET_DIR =
             "/root/.dsh/profiles/web/.dsha-artifacts";
     public static final String NATIVE_HOST_PATCH_GUEST =
