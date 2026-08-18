@@ -48,6 +48,8 @@ public class HarnessController {
     private final SecureConfigStore secureConfig;
     private final ProotBootstrap proot;
     private final MockHarnessServer mockWeb = new MockHarnessServer();
+    private final Object nativeHostLock = new Object();
+    private volatile NativeHostServer nativeHost;
 
     // ================= 进度/错误状态（跨 Fragment 保持） =================
     public interface StateListener {
@@ -874,10 +876,13 @@ public class HarnessController {
     // ================= 启动 / 停止 =================
     public void startWeb() {
         if (BuildConfig.MOCK_RUNTIME) {
+            NativeHostServer host = null;
             try {
+                host = startNativeHost();
                 mockWeb.start(parsePort());
                 setState("", 100, "Mock Web UI: http://127.0.0.1:" + getPort(), "", false);
             } catch (IOException e) {
+                if (host != null) stopNativeHost(host);
                 setState("", 0, "", errMsg("Mock Web UI 启动失败：", e), false);
             }
             return;
@@ -887,10 +892,13 @@ public class HarnessController {
         }
         long generation = webGeneration.incrementAndGet();
         WEB_IO.execute(() -> {
+            NativeHostServer host = null;
             try {
                 setProgress("正在启动 Web UI", 0);
                 proot.ensureRuntimeFiles();
-                Process p = proot.execRootfs(startWebCommand(), webEnvironment());
+                host = startNativeHost();
+                if (webGeneration.get() != generation) return;
+                Process p = proot.execRootfs(startWebCommand(), webEnvironment(host));
                 if (webGeneration.get() != generation) {
                     p.destroy();
                     return;
@@ -916,26 +924,64 @@ public class HarnessController {
                 if (webGeneration.get() != generation) return;
                 webProcess = null;
                 setState("", 0, "", errMsg("启动出错：", e), false);
+            } finally {
+                if (host != null) stopNativeHost(host);
             }
         });
     }
 
-    /** Web UI 的敏感配置只存在于受 Android 管理的子进程环境中。 */
-    private Map<String, String> webEnvironment() {
+    /** Web UI 配置和只读原生宿主发现端点只存在于受 Android 管理的子进程环境中。 */
+    private Map<String, String> webEnvironment(NativeHostServer host) {
         Map<String, String> environment = new HashMap<>();
         environment.put("DEEPSEEK_API_KEY", effectiveApiKey());
         environment.put("DSH_PERMISSION_MODE", getPermissionMode());
         environment.put("DSH_HOME", "/root/.dsh");
+        environment.put(NativeHostManifest.ENV_ENDPOINT, host.endpoint());
         return environment;
+    }
+
+    private NativeHostServer startNativeHost() throws IOException {
+        NativeHostManifest manifest = new NativeHostManifest(
+                appContext.getPackageName(),
+                getVersionName(),
+                BuildConfig.MOCK_RUNTIME ? "mock" : "real",
+                RuntimeManifest.DSH_VERSION);
+        NativeHostServer server = new NativeHostServer(manifest);
+        server.start();
+        NativeHostServer previous;
+        synchronized (nativeHostLock) {
+            previous = nativeHost;
+            nativeHost = server;
+        }
+        if (previous != null) previous.stop();
+        return server;
+    }
+
+    private void stopNativeHost(NativeHostServer expected) {
+        synchronized (nativeHostLock) {
+            if (nativeHost == expected) nativeHost = null;
+        }
+        expected.stop();
+    }
+
+    private void stopNativeHost() {
+        NativeHostServer server;
+        synchronized (nativeHostLock) {
+            server = nativeHost;
+            nativeHost = null;
+        }
+        if (server != null) server.stop();
     }
 
     public void stopWeb() {
         if (BuildConfig.MOCK_RUNTIME) {
             mockWeb.stop();
+            stopNativeHost();
             setState("", 0, "Mock Web UI 已停止", "", false);
             return;
         }
         webGeneration.incrementAndGet();
+        stopNativeHost();
         Process p = webProcess;
         webProcess = null;
         if (p != null) p.destroy();
@@ -952,10 +998,12 @@ public class HarnessController {
     public void restartWeb() {
         if (BuildConfig.MOCK_RUNTIME) {
             mockWeb.stop();
+            stopNativeHost();
             startWeb();
             return;
         }
         webGeneration.incrementAndGet();
+        stopNativeHost();
         Process p = webProcess;
         webProcess = null;
         if (p != null) p.destroy();

@@ -2,6 +2,8 @@
 
 这是基于 [DSHA](https://github.com/qiannianhuanxiang/DSHA) 的本地加固技术验证 fork，用原生 Android 壳在 arm64 设备中启动固定版本的 DeepSeek Harness 与 Agent RP。当前只用于本地研究，不提供发布版 APK。
 
+长期结构以通用 DSH Mobile Host 为核心；Agent RP 与可选的酒馆兼容层均通过 DSH 能力接入，不直接依赖 Android 实现。详见 [Mobile Host architecture](docs/mobile-host-architecture.md)。
+
 ## 当前范围
 
 - 原生 Android 配置、安装、启动与 WebView 界面。
@@ -9,12 +11,14 @@
 - Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
 - 内置 Agent RP 提交 `6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb`。
 - Android 前台服务监督唯一的 DSH Web 进程。
+- 随 DSH 进程启停的版本化 loopback 原生能力发现端点。
 
 不包含 Termux、Shizuku、设备 Shell、局域网代理、外部文件提供器、明文备份或 rootfs 看门狗。
 
 ## 安全模型
 
 - DSH 只监听 `127.0.0.1`，WebView 只允许当前 loopback 端口留在应用内。
+- 原生能力发现端点只发布无敏感信息的只读清单，不向 WebView 注入 JavaScript 接口。
 - 外部 HTTPS 链接交给系统浏览器；非 HTTPS 外部导航被阻止。
 - API Key 由 Android Keystore 加密保存，只通过 `ProcessBuilder.environment()` 交给 DSH 子进程。
 - API Key 不写入 shell 命令、`.env`、日志或重启脚本。

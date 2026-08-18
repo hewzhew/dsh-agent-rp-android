@@ -56,6 +56,8 @@ final class MockHarnessServer {
                 "<section class='card'><b>固定运行时</b><p>DSH <code>" +
                 RuntimeManifest.DSH_VERSION + "</code></p>" +
                 "<p>Agent RP <code>" + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7) + "</code></p>" +
+                "<p>Native Host <code>" + NativeHostManifest.PROTOCOL_ID + " v" +
+                NativeHostManifest.PROTOCOL_VERSION + "</code></p>" +
                 "<p>真实 PRoot 仅在 arm64 真机 flavor 中启用。</p></section></main></body></html>";
         byte[] body = html.getBytes(StandardCharsets.UTF_8);
         String headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +

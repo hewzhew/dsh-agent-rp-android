@@ -66,6 +66,8 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.fragment:fragment:1.6.2'
     implementation 'androidx.viewpager2:viewpager2:1.0.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
 
 tasks.register('verifyRuntimePolicy') {
@@ -73,11 +75,20 @@ tasks.register('verifyRuntimePolicy') {
     description = 'Checks pinned artifacts and the loopback-only runtime policy.'
     inputs.files(
             'src/main/java/com/deepseekharness/app/HarnessController.java',
+            'src/main/java/com/deepseekharness/app/LaunchFragment.java',
+            'src/main/java/com/deepseekharness/app/NativeHostManifest.java',
+            'src/main/java/com/deepseekharness/app/NativeHostServer.java',
             'src/main/java/com/deepseekharness/app/RuntimeManifest.java',
+            '../protocol/native-host-v1.schema.json',
             'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
     doLast {
         def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
+        def launchFragment = file('src/main/java/com/deepseekharness/app/LaunchFragment.java').text
+        def hostManifest = file('src/main/java/com/deepseekharness/app/NativeHostManifest.java').text
+        def hostServer = file('src/main/java/com/deepseekharness/app/NativeHostServer.java').text
         def runtimeManifest = file('src/main/java/com/deepseekharness/app/RuntimeManifest.java').text
+        def hostSchema = new groovy.json.JsonSlurper()
+                .parse(file('../protocol/native-host-v1.schema.json'))
         [
                 'curl -k',
                 '--host 0.0.0.0',
@@ -101,6 +112,26 @@ tasks.register('verifyRuntimePolicy') {
         }
         if (!controller.contains('--host 127.0.0.1')) {
             throw new GradleException('Web UI command must bind explicitly to 127.0.0.1')
+        }
+        if (!hostServer.contains('InetAddress.getByName("127.0.0.1")')) {
+            throw new GradleException('Native host transport must bind explicitly to 127.0.0.1')
+        }
+        if (!controller.contains('NativeHostManifest.ENV_ENDPOINT')) {
+            throw new GradleException('DSH process must receive the native host endpoint')
+        }
+        if (controller.contains('DSH_NATIVE_HOST_TOKEN') || hostManifest.contains('TOKEN')) {
+            throw new GradleException('Read-only discovery must not introduce an inherited bearer token')
+        }
+        if (launchFragment.contains('addJavascriptInterface')) {
+            throw new GradleException('WebView must not expose an Android JavaScript interface')
+        }
+        if (hostSchema.properties.protocol.const != 'dsh.native-host'
+                || hostSchema.properties.version.const != 1) {
+            throw new GradleException('Native host schema must describe dsh.native-host protocol v1')
+        }
+        if (!hostManifest.contains('PROTOCOL_ID = "dsh.native-host"')
+                || !hostManifest.contains('PROTOCOL_VERSION = 1')) {
+            throw new GradleException('Native host implementation and schema version diverged')
         }
 
         [

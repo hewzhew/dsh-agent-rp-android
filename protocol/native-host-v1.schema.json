@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deepseek-harness.local/protocol/native-host-v1.schema.json",
+  "title": "DSH Native Host capability manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "version", "host", "capabilities"],
+  "properties": {
+    "protocol": {
+      "const": "dsh.native-host"
+    },
+    "version": {
+      "const": 1
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "packageName", "appVersion", "runtimeFlavor", "dshVersion"],
+      "properties": {
+        "platform": {
+          "const": "android"
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtimeFlavor": {
+          "enum": ["real", "mock"]
+        },
+        "dshVersion": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "access"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:\\.[a-z][a-z0-9]*)+$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "access": {
+            "enum": ["read-only"]
+          }
+        }
+      }
+    }
+  }
+}
