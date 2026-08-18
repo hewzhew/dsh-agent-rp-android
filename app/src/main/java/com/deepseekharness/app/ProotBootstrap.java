@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Collections;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
@@ -33,8 +36,7 @@ public class ProotBootstrap {
             "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04.4/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
             "https://mirrors.huaweicloud.com/ubuntu-cdimage/ubuntu-base/releases/24.04.4/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
             "https://mirrors.bfsu.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04.4/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
-            "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04.4/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
-            "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04.3/release/ubuntu-base-24.04.3-base-arm64.tar.gz"
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04.4/release/ubuntu-base-24.04.4-base-arm64.tar.gz"
     };
 
     /** Node.js arm64 镜像（多源，并行测速 + 自选；全部实测可用） */
@@ -47,13 +49,6 @@ public class ProotBootstrap {
             "https://mirrors.cloud.tencent.com/nodejs-release/v24.19.0/node-v24.19.0-linux-arm64.tar.xz",
             "https://mirror.sjtu.edu.cn/nodejs-release/v24.19.0/node-v24.19.0-linux-arm64.tar.xz",
             "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz"
-    };
-
-    /** deepseek-harness 安装源：预构建包 + 直连 GitHub 源码构建（特殊项 git://） */
-    public static final String[] HARNESS_URLS = {
-            // 预构建包源已暂停：catbox 匿名站包体被污染(损坏/含 WSL 脚本)，不再信任
-            // 一律走「直连 GitHub 源码构建」保证可靠
-            "git://github.com/deepseek-ai/deepseek-harness",
     };
 
     private final Context ctx;
@@ -164,6 +159,15 @@ public class ProotBootstrap {
 
     /** 在 rootfs 内执行 bash 命令 */
     public Process execRootfs(String bashCommand) throws IOException {
+        return execRootfs(bashCommand, Collections.emptyMap());
+    }
+
+    /**
+     * 在 rootfs 内执行 bash 命令，并把敏感运行时配置直接交给子进程环境。
+     *
+     * <p>环境值不会拼入命令行或写入 rootfs 文件。调用方不得把这些值复制到日志。</p>
+     */
+    public Process execRootfs(String bashCommand, Map<String, String> environment) throws IOException {
         String[] argv = {
                 prootPath(),
                 "--link2symlink", "-L", "--kill-on-exit",
@@ -185,11 +189,11 @@ public class ProotBootstrap {
         pb.environment().put("LD_LIBRARY_PATH", libDir.getAbsolutePath() + ":" + findNativeLib("libproot.so").getParent());
         pb.environment().put("HOME", "/root");
         // 关键：guest 的 PATH（否则继承 Android 的 /system/bin，找不到 tail/apt 等）
-        // 前置 /root/dsh-bin：危险命令确认包装器（DSH_CONFIRM=1 时拦截）
-        pb.environment().put("PATH", "/root/dsh-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        pb.environment().put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         // 关键：TMPDIR 必须指向 guest 的 /tmp（否则 mktemp 用 Android 的 cache 目录而失败）
         pb.environment().put("TMPDIR", "/tmp");
         pb.environment().put("DEBIAN_FRONTEND", "noninteractive");
+        pb.environment().putAll(environment);
         return pb.start();
     }
 
@@ -214,12 +218,9 @@ public class ProotBootstrap {
         pb.environment().put("PROOT_LOADER_32", findNativeLib("libprootloader32.so").getAbsolutePath());
         pb.environment().put("LD_LIBRARY_PATH", libDir.getAbsolutePath() + ":" + findNativeLib("libproot.so").getParent());
         pb.environment().put("HOME", "/root");
-        pb.environment().put("PATH", "/root/dsh-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        pb.environment().put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         pb.environment().put("TMPDIR", "/tmp");
         pb.environment().put("DEBIAN_FRONTEND", "noninteractive");
-        // 交互终端：危险命令启用确认（App 弹窗优先，交互输入兜底）
-        pb.environment().put("DSH_CONFIRM", "1");
-        pb.environment().put("DSH_INTERACTIVE", "1");
         return pb.start();
     }
 
@@ -431,6 +432,21 @@ public class ProotBootstrap {
             }
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /** 比对完整文件的 SHA-256；读取失败或摘要不一致时返回 false。 */
+    public boolean hasSha256(File file, String expected) {
+        try (InputStream input = new FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            StringBuilder actual = new StringBuilder(64);
+            for (byte value : digest.digest()) actual.append(String.format("%02x", value & 0xff));
+            return actual.toString().equalsIgnoreCase(expected);
+        } catch (Exception e) {
+            return false;
         }
     }
 

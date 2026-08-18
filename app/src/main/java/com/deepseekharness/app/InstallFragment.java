@@ -72,7 +72,7 @@ public class InstallFragment extends Fragment {
         step3Btn.setOnClickListener(v -> c.installStep(HarnessController.STEP_NODE));
         step4Btn.setOnClickListener(v -> c.installStep(HarnessController.STEP_PNPM));
         step5Btn.setOnClickListener(v -> c.installStep(HarnessController.STEP_HARNESS));
-        step6Btn.setOnClickListener(v -> c.installStep(HarnessController.STEP_GUARD));
+        step6Btn.setOnClickListener(v -> c.installStep(HarnessController.STEP_RUNTIME));
 
         uninstallBtn.setOnClickListener(v -> {
             // 卸载整目录可能耗时（删除 rootfs 几十秒），后台执行避免 UI 卡死
@@ -253,21 +253,21 @@ public class InstallFragment extends Fragment {
                 .show();
     }
 
-    /** 更新 4 个步骤的状态显示（复用批量查询结果，不再逐一查询） */
+    /** 更新 6 个步骤的状态显示（复用批量查询结果，不再逐一查询） */
     private void refreshSteps(boolean[] done) {
         step1Btn.setText(stepLabel(done, HarnessController.STEP_ROOTFS));
         step2Btn.setText(stepLabel(done, HarnessController.STEP_TOOLS));
         step3Btn.setText(stepLabel(done, HarnessController.STEP_NODE));
-        step4Btn.setText(stepLabel(done, HarnessController.STEP_HARNESS));
-        step5Btn.setText(stepLabel(done, HarnessController.STEP_PNPM));
-        step6Btn.setText(stepLabel(done, HarnessController.STEP_GUARD));
+        step4Btn.setText(stepLabel(done, HarnessController.STEP_PNPM));
+        step5Btn.setText(stepLabel(done, HarnessController.STEP_HARNESS));
+        step6Btn.setText(stepLabel(done, HarnessController.STEP_RUNTIME));
         stepStatusText.setText(
                 "① Linux 环境（rootfs）   " + mark(done, HarnessController.STEP_ROOTFS) + "\n" +
                 "② 基础工具（apt）       " + mark(done, HarnessController.STEP_TOOLS) + "\n" +
                 "③ Node.js               " + mark(done, HarnessController.STEP_NODE) + "\n" +
                 "④ Node 附加(pnpm/node-gyp) " + mark(done, HarnessController.STEP_PNPM) + "\n" +
                 "⑤ deepseek-harness      " + mark(done, HarnessController.STEP_HARNESS) + "\n" +
-                "⑥ 安全与补丁            " + mark(done, HarnessController.STEP_GUARD));
+                "⑥ 运行时兼容准备        " + mark(done, HarnessController.STEP_RUNTIME));
     }
 
     private String mark(boolean[] done, int step) {
@@ -289,7 +289,7 @@ public class InstallFragment extends Fragment {
 
     private void refreshStatus(boolean[] done) {
         int cnt = 0;
-        for (int s = HarnessController.STEP_ROOTFS; s <= HarnessController.STEP_GUARD; s++) {
+        for (int s = HarnessController.STEP_ROOTFS; s <= HarnessController.STEP_RUNTIME; s++) {
             if (s < done.length && done[s]) cnt++;
         }
         if (cnt == 6) {
@@ -299,7 +299,7 @@ public class InstallFragment extends Fragment {
             statusText.setText("🔄 已完成 " + cnt + "/6 步，可一键补装剩余步骤。");
             installBtn.setText("一键安装剩余步骤");
         } else {
-            statusText.setText("📦 尚未安装\n\n点击下方按钮：\n一键安装 = 按顺序补装 4 个步骤\n也可单独安装某一步\n（约需 5~15 分钟，请保持网络畅通）");
+            statusText.setText("📦 尚未安装\n\n点击下方按钮：\n一键安装 = 按顺序补装 6 个步骤\n也可单独安装某一步\n（约需 5~15 分钟，请保持网络畅通）");
             installBtn.setText("一键安装");
         }
     }

@@ -2,6 +2,7 @@ package com.deepseekharness.app;
 
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -10,6 +11,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebSettings;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -32,11 +34,7 @@ public class LaunchFragment extends Fragment {
     private HarnessController c;
     private WebView webView;
     private FrameLayout previewContainer;
-    private org.mozilla.geckoview.GeckoView geckoView;
-    private org.mozilla.geckoview.GeckoSession geckoSession;
-    private org.mozilla.geckoview.GeckoRuntime geckoRuntime;
     private TextView statusText;
-    private TextView lanAddrText;
     private Button startBtn, restartBtn, stopBtn;
     private LinearLayout controls;
     private boolean fullscreen = false;
@@ -52,88 +50,78 @@ public class LaunchFragment extends Fragment {
         }
     };
 
-    /** 根据设置初始化预览内核：系统 WebView 或内置 GeckoView；电脑模式设置桌面 UA */
+    /** 初始化只承载本机 DSH 页面并把外部导航交给系统浏览器的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
     private void initPreview() {
         android.content.SharedPreferences prefs = requireContext()
                 .getSharedPreferences("deepseekharness", android.content.Context.MODE_PRIVATE);
-        boolean useGecko = prefs.getBoolean("gecko_core", false);
         boolean desktopMode = prefs.getBoolean("desktop_mode", false);
         previewContainer.removeAllViews();
-        if (useGecko) {
-            try {
-                webView = null;
-                geckoView = new org.mozilla.geckoview.GeckoView(requireContext());
-                previewContainer.addView(geckoView,
-                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                if (geckoRuntime == null) {
-                    geckoRuntime = org.mozilla.geckoview.GeckoRuntime.create(requireContext());
-                }
-                geckoSession = new org.mozilla.geckoview.GeckoSession();
-                geckoSession.open(geckoRuntime);
-                geckoView.setSession(geckoSession);
-            } catch (Throwable e) {
-                // GeckoView 初始化失败（如 so 加载异常）回退系统 WebView
-                geckoView = null;
-                geckoSession = null;
-                webView = new WebView(requireContext());
-                setupWebView(webView, desktopMode);
-                previewContainer.addView(webView,
-                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            }
-        } else {
-            geckoView = null;
-            geckoSession = null;
-            webView = new WebView(requireContext());
-            setupWebView(webView, desktopMode);
-            previewContainer.addView(webView,
-                    new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        }
+        webView = new WebView(requireContext());
+        setupWebView(webView, desktopMode);
+        previewContainer.addView(webView,
+                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void setupWebView(WebView wv, boolean desktopMode) {
         WebSettings ws = wv.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
+        ws.setAllowUniversalAccessFromFileURLs(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (desktopMode) {
             wv.getSettings().setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
         }
-        wv.setWebViewClient(new WebViewClient());
-    }
+        boolean debuggable = (requireContext().getApplicationInfo().flags
+                & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(debuggable);
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!request.isForMainFrame()) return false;
+                return routeTopLevelNavigation(request.getUrl());
+            }
 
-    /** 加载预览 URL（按当前内核分发） */
-    private void loadPreview(String url) {
-        if (webView != null) {
-            webView.loadUrl(url);
-        } else if (geckoSession != null) {
-            geckoSession.load(new org.mozilla.geckoview.GeckoSession.Loader().uri(url));
-        }
-    }
-
-    /** 局域网访问地址显示（lan_mode 开启且检测到 IP 时显示，点击复制） */
-    private void updateLanAddr() {
-        boolean lan = requireContext()
-                .getSharedPreferences("deepseekharness", android.content.Context.MODE_PRIVATE)
-                .getBoolean("lan_mode", false);
-        if (!lan) {
-            lanAddrText.setVisibility(View.GONE);
-            return;
-        }
-        String ip = HarnessController.getLanAddress();
-        if (ip == null) {
-            lanAddrText.setVisibility(View.GONE);
-            return;
-        }
-        String addr = "http://" + ip + ":" + LanProxyService.LAN_PORT + "   （App桥，局域网设备可访问）";
-        lanAddrText.setText(addr);
-        lanAddrText.setVisibility(View.VISIBLE);
-        lanAddrText.setOnClickListener(v -> {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                    requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("lan", "http://" + ip + ":" + LanProxyService.LAN_PORT));
-            Toast.makeText(requireContext(), "局域网地址已复制", Toast.LENGTH_SHORT).show();
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return routeTopLevelNavigation(Uri.parse(url));
+            }
         });
+    }
+
+    /** 允许当前 DSH loopback 端口留在 WebView，其余 HTTPS 地址交给系统浏览器。 */
+    private boolean routeTopLevelNavigation(Uri uri) {
+        int configuredPort;
+        try {
+            configuredPort = Integer.parseInt(c.getPort());
+        } catch (NumberFormatException e) {
+            configuredPort = 3080;
+        }
+        String host = uri.getHost();
+        boolean loopback = "http".equalsIgnoreCase(uri.getScheme())
+                && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
+                && uri.getPort() == configuredPort;
+        if (loopback) return false;
+        if (!"https".equalsIgnoreCase(uri.getScheme())) {
+            Toast.makeText(requireContext(), "已阻止非 HTTPS 外部导航", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (Throwable e) {
+            Toast.makeText(requireContext(), "没有可打开该链接的浏览器", Toast.LENGTH_SHORT).show();
+        }
+        return true;
+    }
+
+    /** 加载本机预览 URL。 */
+    private void loadPreview(String url) {
+        webView.loadUrl(url);
     }
 
     private final HarnessController.StateListener stateListener = this::refreshFromState;
@@ -151,19 +139,12 @@ public class LaunchFragment extends Fragment {
         c = HarnessController.get(requireContext());
         previewContainer = view.findViewById(R.id.previewContainer);
         statusText = view.findViewById(R.id.launch_status);
-        lanAddrText = view.findViewById(R.id.lan_addr);
         startBtn = view.findViewById(R.id.launch_start);
         restartBtn = view.findViewById(R.id.launch_open);
         stopBtn = view.findViewById(R.id.launch_stop);
         controls = view.findViewById(R.id.launch_controls);
 
         initPreview();
-        updateLanAddr();
-        // 刷新看门狗命令文件（覆盖历史坏命令，避免旧 watchdog 用空端口 restart 反复失败）
-        try {
-            c.ensureWatchdogFiles();
-        } catch (Throwable ignored) {
-        }
 
         c.addStateListener(stateListener);
         requireActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), backCallback);
@@ -218,6 +199,8 @@ public class LaunchFragment extends Fragment {
         // 切模块回来：如果 Web 还在跑，自动恢复全屏预览
         if (c.isWebRunning()) {
             webView.post(this::openPreview);
+        } else if (c.isHarnessInstalled()) {
+            statusText.setText("点击「启动」运行 Web UI。");
         } else {
             statusText.setText("提示：先到「安装」页完成安装，再回到这里启动。");
         }
@@ -319,6 +302,12 @@ public class LaunchFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
+        if (webView != null) {
+            webView.stopLoading();
+            webView.setWebViewClient(null);
+            webView.destroy();
+            webView = null;
+        }
         super.onDestroyView();
         if (c != null) c.removeStateListener(stateListener);
         // 退出 Fragment 时恢复底部导航

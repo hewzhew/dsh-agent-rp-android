@@ -28,7 +28,6 @@ public class HarnessService extends Service {
     private static final int NOTIF_ID = 1001;
 
     private HarnessController c;
-    private HttpShellService shellHttp;
     private TaskNotifier taskNotifier;
     private final HarnessController.StateListener stateListener = this::refreshNotification;
 
@@ -48,17 +47,10 @@ public class HarnessService extends Service {
         createChannel();
         c.addStateListener(stateListener);
         startForeground(NOTIF_ID, buildNotification("DSHA运行中", "Web UI 正在后台保持运行"));
-        // 桥接 Shizuku shell 能力（rootfs 里的助手可通过 127.0.0.1:3090 执行设备命令）
-        shellHttp = new HttpShellService(this);
-        shellHttp.start();
-        ShizukuShell.ensureBound(this);
         // 任务完成通知：agent 干活结束后提醒
-        taskNotifier = new TaskNotifier(this, c);
-        taskNotifier.start();
-        // 局域网转发桥：开启局域网模式时，App 侧 0.0.0.0:3081 → 127.0.0.1:3080
-        // （绕开官方 0.0.0.0 拦截与 Host 校验，Shizuku 式桥接思路；状态写 /root/dsh-lan.log 可终端查看）
-        if (c.isLanMode()) {
-            LanProxyService.start(c.getRootfsDirPath());
+        if (!BuildConfig.MOCK_RUNTIME) {
+            taskNotifier = new TaskNotifier(this, c);
+            taskNotifier.start();
         }
     }
 
@@ -106,7 +98,7 @@ public class HarnessService extends Service {
                 if (restarting.compareAndSet(false, true)) {
                     try {
                         android.util.Log.w("DSHA", "[保活] WebUI 连续失联，自动重启");
-                        c.startWeb();
+                        c.restartWeb();
                     } catch (Throwable ignored) {
                     } finally {
                         restarting.set(false);
@@ -153,9 +145,7 @@ public class HarnessService extends Service {
     public void onDestroy() {
         c.removeStateListener(stateListener);
         stopKeepAlive();
-        if (shellHttp != null) shellHttp.stop();
         if (taskNotifier != null) taskNotifier.stop();
-        LanProxyService.stop();
         c.stopWeb();
         super.onDestroy();
     }

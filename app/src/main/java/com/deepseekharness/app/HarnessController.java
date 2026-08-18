@@ -7,9 +7,12 @@ import android.os.Looper;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,20 +32,22 @@ public class HarnessController {
     public static final int STEP_NODE = 3;
     public static final int STEP_PNPM = 4;
     public static final int STEP_HARNESS = 5;
-    public static final int STEP_GUARD = 6;
+    public static final int STEP_RUNTIME = 6;
 
     // ================= 下载任务（用于源选择记忆） =================
     public static final int TASK_ROOTFS = 1;
     public static final int TASK_NODE = 2;
-    public static final int TASK_HARNESS = 3;
 
     private static final String PREFS = "deepseekharness";
     private static HarnessController instance;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static final ExecutorService WEB_IO = Executors.newSingleThreadExecutor();
 
     private final Context appContext;
     private final SharedPreferences prefs;
+    private final SecureConfigStore secureConfig;
     private final ProotBootstrap proot;
+    private final MockHarnessServer mockWeb = new MockHarnessServer();
 
     // ================= 进度/错误状态（跨 Fragment 保持） =================
     public interface StateListener {
@@ -58,8 +63,8 @@ public class HarnessController {
     private volatile boolean busy = false;
     private volatile int currentStep = 0;
     private volatile Process webProcess;
-    /** 局域网 0.0.0.0 放行补丁是否已就绪（防重复打补丁） */
-    private volatile boolean lanBindReady = false;
+    private final java.util.concurrent.atomic.AtomicLong webGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
     /** 进度持久化节流用时间戳 */
     private volatile long lastStageWriteTs = 0;
 
@@ -91,6 +96,7 @@ public class HarnessController {
     private HarnessController(Context ctx) {
         this.appContext = ctx;
         this.prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.secureConfig = new SecureConfigStore(ctx);
         this.proot = new ProotBootstrap(ctx);
     }
 
@@ -168,7 +174,7 @@ public class HarnessController {
             case STEP_NODE: return "③ Node.js";
             case STEP_PNPM: return "④ Node 附加工具（pnpm/node-gyp）";
             case STEP_HARNESS: return "⑤ deepseek-harness";
-            case STEP_GUARD: return "⑥ 安全与补丁（守卫/dsh命令/polyfill）";
+            case STEP_RUNTIME: return "⑥ 运行时兼容准备";
         }
         return "步骤 " + step;
     }
@@ -184,8 +190,9 @@ public class HarnessController {
     }
 
     // ================= 配置读写 =================
-    public String getApiKey() { return prefs.getString("api_key", ""); }
-    public void setApiKey(String v) { prefs.edit().putString("api_key", v).apply(); }
+    public String getApiKey() { return secureConfig.getApiKey(); }
+    public boolean hasApiKey() { return secureConfig.hasApiKey(); }
+    public void setApiKey(String v) { secureConfig.setApiKey(v); }
 
     public String getPort() {
         // 兜底校验：空/非数字/越界全部回退默认 3080（否则 --port 后是空串导致启动失败）
@@ -214,21 +221,11 @@ public class HarnessController {
     public String getModel() { return prefs.getString("model", "deepseek-v4-flash"); }
     public void setModel(String v) { prefs.edit().putString("model", v).apply(); }
 
-    public String getPermissionMode() { return prefs.getString("permission_mode", "danger-full-access"); }
+    public String getPermissionMode() { return prefs.getString("permission_mode", "workspace-write"); }
     public void setPermissionMode(String v) { prefs.edit().putString("permission_mode", v).apply(); }
 
     public String getWorkdir() { return prefs.getString("workdir", "deepseek-harness"); }
     public void setWorkdir(String v) { prefs.edit().putString("workdir", v).apply(); }
-
-    /** 局域网模式是否开启（App 设置项） */
-    public boolean isLanMode() {
-        return prefs.getBoolean("lan_mode", false);
-    }
-
-    /** rootfs 绝对路径（供桥等写日志） */
-    public String getRootfsDirPath() {
-        return proot.getRootfsDir().getAbsolutePath();
-    }
 
     /** 实际工作目录自愈：prefs 指定名不存在时，扫描 rootfs /root 下含 apps/cli/lib/bin.js 的目录并回写 */
     public String detectWorkdir() {
@@ -266,6 +263,7 @@ public class HarnessController {
 
     /** 是否已安装 deepseek-harness（跟随自定义工作区路径；RC6 模式检查 dsh 命令） */
     public boolean isHarnessInstalled() {
+        if (BuildConfig.MOCK_RUNTIME) return true;
         if (useRc6()) {
             try {
                 String r = proot.execAndRead("command -v dsh 2>/dev/null || echo MISSING");
@@ -280,6 +278,7 @@ public class HarnessController {
 
     /** Web UI 进程是否在运行 */
     public boolean isWebRunning() {
+        if (BuildConfig.MOCK_RUNTIME) return mockWeb.isRunning();
         return webProcess != null && webProcess.isAlive();
     }
 
@@ -287,11 +286,15 @@ public class HarnessController {
 
     /** 一键安装：按顺序补装尚未完成的步骤 */
     public void install() {
+        if (BuildConfig.MOCK_RUNTIME) {
+            setState("", 100, "Mock runtime 已就绪", "", false);
+            return;
+        }
         if (busy) return;
         invalidateStepCache(); // 重新判定安装状态
         IO.execute(() -> {
             try {
-                for (int s = STEP_ROOTFS; s <= STEP_GUARD; s++) {
+                for (int s = STEP_ROOTFS; s <= STEP_RUNTIME; s++) {
                     if (!isStepDone(s)) runInstallStep(s);
                 }
                 setState("", 100, "全部安装完成，可到「启动」页启动 Web UI", "", false);
@@ -303,6 +306,10 @@ public class HarnessController {
 
     /** 单独执行一个步骤（已完成则视为重装/更新） */
     public void installStep(int step) {
+        if (BuildConfig.MOCK_RUNTIME) {
+            setState("", 100, "「" + stepName(step) + "」Mock 验收通过", "", false);
+            return;
+        }
         if (busy) return;
         invalidateStepCache(); // 重新判定安装状态
         IO.execute(() -> {
@@ -321,7 +328,7 @@ public class HarnessController {
     }
 
     /**
-     * 批量查询 4 个步骤是否完成（下标 1~4 对应 STEP_*；0 恒 false）。
+     * 批量查询 6 个步骤是否完成（下标 1~6 对应 STEP_*；0 恒 false）。
      * 结果带缓存：busy 期间避免重复起 proot 检查（起一次 rootfs 子进程很慢）；
      * 缓存 5 秒自然过期，或安装结束（busy=false）被 setState 主动失效。
      */
@@ -337,12 +344,17 @@ public class HarnessController {
     }
 
     /**
-     * 批量查询 4 个步骤是否完成（下标 1~4 对应 STEP_*；0 恒 false）。
+     * 批量查询 6 个步骤是否完成（下标 1~6 对应 STEP_*；0 恒 false）。
      * 结果带缓存：busy 期间避免重复起 proot 检查（起一次 rootfs 子进程很慢）；
      * 缓存 5 秒自然过期，或安装结束（busy=false）被 setState 主动失效。
      * @param allowCompute 是否允许缓存过期时重算（false 时只返回缓存，不重算）
      */
     private boolean[] stepDoneSnapshot(boolean allowCompute) {
+        if (BuildConfig.MOCK_RUNTIME) {
+            boolean[] ready = new boolean[7];
+            for (int step = STEP_ROOTFS; step <= STEP_RUNTIME; step++) ready[step] = true;
+            return ready;
+        }
         long ts = stepCacheTs;
         if (ts >= 0 && System.currentTimeMillis() - ts < 5000) {
             return stepCache.clone(); // 缓存内，直接返回副本
@@ -366,14 +378,14 @@ public class HarnessController {
                 && new File(proot.getRootfsDir(), "usr/local/bin/npm").exists();
         boolean r4 = pnpmExtrasReady();
         boolean r5 = isHarnessReady();
-        boolean r6 = guardReady();
+        boolean r6 = runtimeReady();
         synchronized (stepCache) {
             stepCache[STEP_ROOTFS] = r1;
             stepCache[STEP_TOOLS] = r2;
             stepCache[STEP_NODE] = r3;
             stepCache[STEP_PNPM] = r4;
             stepCache[STEP_HARNESS] = r5;
-            stepCache[STEP_GUARD] = r6;
+            stepCache[STEP_RUNTIME] = r6;
             stepCache[0] = false;
             stepCacheTs = System.currentTimeMillis();
             return stepCache.clone();
@@ -386,6 +398,7 @@ public class HarnessController {
             try {
                 String r = proot.execAndRead(
                         "command -v dsh >/dev/null 2>&1 && " +
+                        "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
                         "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
                 return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
             } catch (Exception e) {
@@ -461,7 +474,7 @@ public class HarnessController {
                 case STEP_NODE: installNode(); break;
                 case STEP_PNPM: installPnpmExtras(); break;
                 case STEP_HARNESS: installHarness(); break;
-                case STEP_GUARD: installGuard(); break;
+                case STEP_RUNTIME: installRuntimeCompatibility(); break;
                 default: throw new Exception("未知步骤：" + step);
             }
         } finally {
@@ -507,17 +520,14 @@ public class HarnessController {
         }
     }
 
-    /** ⑥ 安全与补丁：守卫包装器 + bash 守卫补丁 + 运行环境补丁 + 看门狗文件（全幂等） */
-    private void installGuard() throws Exception {
+    /** ⑥ 准备可审计的运行时文件，并清除旧版生成的守卫、看门狗与明文凭据。 */
+    private void installRuntimeCompatibility() throws Exception {
         requireRootfs();
-        setProgress("安装安全守卫与补丁", 91);
-        ensureDangerGuard();   // PATH 包装器（rm/adb 等 15 命令）
-        ensureBashGuardPatch(); // bash 工具 lib 强制加载 dsh-guard
-        try {
-            proot.ensureRuntimeFiles(); // polyfill / 运行环境文件
-        } catch (Throwable ignored) {
-        }
-        ensureWatchdogFiles();  // 看门狗 + 重启命令（最新端口）
+        setProgress("准备运行时兼容文件", 91);
+        proot.ensureRuntimeFiles();
+        runStep("清理旧版运行时文件", 94,
+                legacyRuntimeCleanupCommand() +
+                "mkdir -p /root/.codex/pets /root/.dsh/plugins");
         // 内置插件快照：只录实体目录（排除符号链接=用户安装插件），安装完成时最干净基线
         // 快照缺失时才生成（后续沿用；想重扫可删 /root/dsha-builtin.txt）
         runStep("生成内置插件快照", 98,
@@ -526,14 +536,16 @@ public class HarnessController {
                 "| sed 's|.*/||' | grep -v '^\\.' | grep -v '\\.disabled$' > /root/dsha-builtin.txt; " +
                 "echo '内置快照：'$(wc -l < /root/dsha-builtin.txt 2>/dev/null)' 项'; " +
                 "else echo '内置插件快照已存在，沿用'; fi");
-        setProgress("安全守卫与补丁就绪", 100);
+        setProgress("运行时兼容准备完成", 100);
     }
 
-    /** ⑥ 守卫是否就绪（包装器 + dsh-guard.sh） */
-    private boolean guardReady() {
+    /** ⑥ 运行时目录已准备，且旧版生成的明文凭据与后台监督脚本均不存在。 */
+    private boolean runtimeReady() {
         try {
             String r = proot.execAndRead(
-                    "test -f /root/dsh-guard.sh && test -d /root/dsh-bin && test -f /root/dsh-bin/.version && echo OK || echo NO");
+                    "test -d /root/.codex/pets && test -d /root/.dsh/plugins && " +
+                    "test ! -e /root/dsh-watchdog.sh && test ! -e /root/dsh-cmd.txt && " +
+                    "test ! -e /root/" + getWorkdir() + "/.env && echo OK || echo NO");
             return r != null && !r.startsWith("ERROR") && r.contains("OK");
         } catch (Exception e) {
             return false;
@@ -547,12 +559,19 @@ public class HarnessController {
         File tarball = new File(proot.getRootfsDir().getParentFile(), "rootfs.tar.gz");
         File doneMark = new File(tarball.getAbsolutePath() + ".done");
 
-        // 已有完整下载则跳过；否则断点续传（downloadRootfs 内部 Range 续传）
-        boolean haveComplete = doneMark.exists() && tarball.exists()
+        // .done 只说明下载流结束，摘要才是完整归档的权威判定。升级安装可能留下旧版
+        // 的错误归档；先清除它和标记，避免后续每个镜像都对完整长度发 Range 并返回 416。
+        boolean completedDownload = doneMark.exists() && tarball.exists()
                 && tarball.length() > 15L * 1024 * 1024;
+        boolean haveComplete = completedDownload
+                && proot.hasSha256(tarball, RuntimeManifest.ROOTFS_SHA256);
+        if (doneMark.exists() && !haveComplete) {
+            discardDownload(tarball, doneMark);
+        }
         if (!haveComplete) {
             downloadWithPick(TASK_ROOTFS, ProotBootstrap.ROOTFS_URLS,
-                    "下载 Ubuntu rootfs（~30MB）", tarball, 4, 2);
+                    "下载 Ubuntu rootfs（~30MB）", tarball, 4, 2,
+                    RuntimeManifest.ROOTFS_SHA256);
         }
 
         setProgress("rootfs 下载完成，正在解压（约 5~15 分钟，进度会暂时停住，请勿关闭 App）", 57);
@@ -574,6 +593,16 @@ public class HarnessController {
         //noinspection ResultOfMethodCallIgnored
         doneMark.delete();
         setProgress("环境安装完成", 59);
+    }
+
+    /** 删除已被完成标记但未通过校验的下载，失败时停止安装而不是继续错误断点。 */
+    private static void discardDownload(File archive, File doneMark) throws IOException {
+        if (archive.exists() && !archive.delete()) {
+            throw new IOException("无法清理校验失败的下载包：" + archive.getName());
+        }
+        if (doneMark.exists() && !doneMark.delete()) {
+            throw new IOException("无法清理下载完成标记：" + doneMark.getName());
+        }
     }
 
     /** ② 基础工具：apt 换国内源 + 安装 curl/git/python3/make/xz（全局进度 60~69） */
@@ -611,7 +640,8 @@ public class HarnessController {
         File nodePkg = new File(proot.getRootfsDir(), "tmp/node.tar.xz");
         // 完整性检查：大小 ≥40MB 且 xz 魔数正确（防下载中断的截断文件混过检查导致解压 EOF）
         boolean haveGood = nodePkg.exists() && nodePkg.length() >= 40L * 1024 * 1024
-                && validXz(nodePkg);
+                && validXz(nodePkg)
+                && proot.hasSha256(nodePkg, RuntimeManifest.NODE_SHA256);
         if (haveGood) {
             setProgress("Node.js 安装包已存在，跳过下载", 71);
         } else {
@@ -619,43 +649,23 @@ public class HarnessController {
                 //noinspection ResultOfMethodCallIgnored
                 nodePkg.delete(); // 清掉截断/损坏的旧包
             }
-            downloadWithPick(TASK_NODE, ProotBootstrap.NODE_URLS, "下载 Node.js", nodePkg, 71, 6);
+            downloadWithPick(TASK_NODE, ProotBootstrap.NODE_URLS, "下载 Node.js", nodePkg, 71, 6,
+                    RuntimeManifest.NODE_SHA256);
         }
-        // 解压失败自动重下一次（npmmirror）再试一次；仍失败则抛错中断
         runStep("安装 Node.js", 88,
-                "cd /tmp && (tar -xJf node.tar.xz -C /usr/local --strip-components=1 || "
-                        + "(echo '安装包损坏，自动重新下载…'; rm -f node.tar.xz; "
-                        + "curl -kfsSL --retry 3 https://npmmirror.com/mirrors/node/v24.19.0/node-v24.19.0-linux-arm64.tar.xz -o node.tar.xz && "
-                        + "tar -xJf node.tar.xz -C /usr/local --strip-components=1))");
+                "cd /tmp && tar -xJf node.tar.xz -C /usr/local --strip-components=1");
         setProgress("Node.js 就绪", 89);
     }
 
-    /** ④ deepseek-harness：预构建包 或 直连源码构建（全局进度 90~100） */
+    /** ⑤ 安装清单固定的 deepseek-harness 版本。 */
     private void installHarness() throws Exception {
         requireRootfs();
-        // 预构建包源已暂停（catbox 匿名站包体被污染/损坏，含 WSL 脚本非官方产物）。
-        // 当前唯一可靠路径 = 直连 GitHub 源码构建（多镜像 fallback + 工具链齐全，已验证稳定）。
-        installHarnessFromSource();
-        // ===== 预构建包线路（暂停，代码保留供恢复源后使用） =====
-        /*
-        String apiKey = effectiveApiKey();
-        String[] urls = ProotBootstrap.HARNESS_URLS;
-        setProgress("测速中…（含直连选项）", 91);
-        long[] lat = proot.probeAll(urls, 6000);
-        setProgress("请选择安装方式（预构建包 / 直连源码）", 91);
-        String[] ordered = waitUserPick(TASK_HARNESS, urls, lat);
-        if (ordered[0].startsWith("git://")) {
-            installHarnessFromSource();
-            return;
-        }
-        // ... 预构建包解压逻辑见历史版本 ...
-        */
+        installHarnessRc6();
     }
 
-    /** 是否使用 RC6 版本（npm 安装 @deepseek-ai/dsh@0.1.0-rc.6，插件兼容性更好） */
+    /** 技术验证版只运行清单固定的 RC6。 */
     public boolean useRc6() {
-        return appContext.getSharedPreferences("deepseekharness", android.content.Context.MODE_PRIVATE)
-                .getBoolean("use_rc6", true);
+        return true;
     }
 
     /** 字节格式化：134833152 -> "134.8MB"，1.33GB -> "1.33GB" */
@@ -677,10 +687,11 @@ public class HarnessController {
         runStep("RC6 安装环境准备", 92,
                 "npm config set allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs --location=user 2>/dev/null; " +
                 "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc");
-        runStep("安装 @deepseek-ai/dsh@0.1.0-rc.6", 95,
-                "npm install -g @deepseek-ai/dsh@0.1.0-rc.6 --force --registry=https://registry.npmmirror.com 2>&1 | tail -25; " +
+        runStep("安装 " + RuntimeManifest.DSH_NPM_SPEC, 95,
+                "npm install -g " + RuntimeManifest.DSH_NPM_SPEC + " --force --registry=https://registry.npmmirror.com 2>&1 | tail -25; " +
                 "echo \">> npm 退出码: ${PIPESTATUS[0]}\"; " +
-                "if [ \"${PIPESTATUS[0]}\" != 0 ]; then echo 'npm 安装失败，请重试或检查网络'; fi");
+                "if [ \"${PIPESTATUS[0]}\" != 0 ]; then echo 'npm 安装失败，请重试或检查网络'; exit 1; fi; " +
+                "npm list -g " + RuntimeManifest.DSH_NPM_SPEC + " --depth=0 >/dev/null");
         runStep("编译 node-pty 原生模块", 98,
                 "node-gyp --version >/dev/null 2>&1 || npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -2; " +
                 "npty_dir=$(find /usr/local/lib/node_modules -maxdepth 6 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
@@ -693,207 +704,39 @@ public class HarnessController {
                 "if [ ! -f \"$npty_dir/build/Release/pty.node\" ]; then " +
                 "(cd \"$npty_dir\" && node-gyp rebuild > /tmp/rc6-gyp.log 2>&1) || " +
                 "{ echo 'node-pty 编译失败：'; tail -10 /tmp/rc6-gyp.log 2>&1; exit 1; }; fi; " +
-                "ls \"$npty_dir/build/Release/pty.node\" >/dev/null 2>&1 && echo 'pty.node 已就绪' && command -v dsh && echo 'RC6 安装完成'");
+                "(test -f \"$npty_dir/build/Release/pty.node\" || " +
+                "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") && " +
+                "echo 'pty.node 已就绪' && command -v dsh && echo 'RC6 安装完成'");
+        installBundledAgentRp();
         setProgress("RC6 安装完成", 100);
     }
 
-    /** 直连 GitHub 源码构建（clone 多通道 fallback + npmmirror 依赖/headers 源） */
-    private void installHarnessFromSource() throws Exception {
-        if (useRc6()) {
-            installHarnessRc6();
-            return;
+    /** 安装与当前 APK 一起签名、并由运行时清单固定摘要的 Agent RP 包。 */
+    private void installBundledAgentRp() throws Exception {
+        File bundle = new File(proot.getRootfsDir(), "root/dsha-agent-rp.tgz");
+        if (bundle.getParentFile() != null) bundle.getParentFile().mkdirs();
+        try (java.io.InputStream input = appContext.getAssets().open(RuntimeManifest.AGENT_RP_ASSET);
+             java.io.FileOutputStream output = new java.io.FileOutputStream(bundle)) {
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
         }
-        String wd = getWorkdir();
-        String apiKey = effectiveApiKey();
-
-        // 已装环境不会重跑 setupResolvConf：这里强制重写 DNS（223.5.5.5 等国内源），
-        // 否则 git clone / curl 全域名解析失败
-        requireRootfs();
-        proot.setupResolvConf();
-        if (!toolsInstalled()) {
-            setProgress("自动补装基础工具（gcc/g++ 等）", 91);
-            installTools();
+        if (!proot.hasSha256(bundle, RuntimeManifest.AGENT_RP_SHA256)) {
+            //noinspection ResultOfMethodCallIgnored
+            bundle.delete();
+            throw new Exception("内置 Agent RP 包摘要不匹配");
         }
-
-        setProgress("启用 pnpm", 92);
-        // 不依赖 corepack（新版 Node 常缺失）：直接用 npm 安装 pnpm@11.7.0（与项目 packageManager 匹配）
-        // 已安装则跳过（否则 npm 报 EEXIST 导致重装失败）
-        runStep("启用 pnpm", 92,
-                "(pnpm -v >/dev/null 2>&1 && echo 'pnpm 已就绪，跳过安装') || "
-                        + "if command -v npm >/dev/null 2>&1; then "
-                        + "npm install -g pnpm@11.7.0 --registry=https://registry.npmmirror.com; "
-                        + "else "
-                        + "echo 'npm 缺失，自动补装 Node.js'; "
-                        + "[ -s /tmp/node.tar.xz ] || curl -kfsSL --retry 3 https://npmmirror.com/mirrors/node/v24.19.0/node-v24.19.0-linux-arm64.tar.xz -o /tmp/node.tar.xz; "
-                        + "cd /tmp && tar -xJf node.tar.xz -C /usr/local --strip-components=1 && "
-                        + "npm install -g pnpm@11.7.0 --registry=https://registry.npmmirror.com; "
-                        + "fi");
-
-        setProgress("获取 deepseek-harness 源码", 93);
-        runStep("获取 deepseek-harness 源码", 93,
-                "cd /root && " +
-                "if [ -d " + wd + " ] && [ -f " + wd + "/package.json ]; then " +
-                "echo '源码已存在，跳过克隆（尝试增量更新）'; " +
-                "(cd " + wd + " && git pull --ff-only 2>/dev/null || true); " +
-                "else rm -rf " + wd + " && ( " +
-                "git clone --depth 1 https://github.com/deepseek-ai/deepseek-harness.git " + wd + " || " +
-                "git clone --depth 1 https://gitclone.com/github.com/deepseek-ai/deepseek-harness.git " + wd + " || " +
-                "git clone --depth 1 https://ghfast.top/https://github.com/deepseek-ai/deepseek-harness.git " + wd + " || " +
-                "git clone --depth 1 https://gh-proxy.com/https://github.com/deepseek-ai/deepseek-harness.git " + wd + " || " +
-                "git clone --depth 1 https://ghproxy.net/https://github.com/deepseek-ai/deepseek-harness.git " + wd + " || " +
-                "git clone --depth 1 https://gitcode.com/gh_mirrors/de/deepseek-harness.git " + wd + " ) || " +
-                "(echo 'git 克隆失败，改用源码包下载…'; rm -rf " + wd + " && " +
-                "(curl -kfsSL --retry 3 -m 300 https://codeload.github.com/deepseek-ai/deepseek-harness/tar.gz/refs/heads/main -o dsh-src.tar.gz || " +
-                "curl -kfsSL --retry 3 -m 300 https://ghfast.top/https://codeload.github.com/deepseek-ai/deepseek-harness/tar.gz/refs/heads/main -o dsh-src.tar.gz || " +
-                "curl -kfsSL --retry 3 -m 300 https://gh-proxy.com/https://codeload.github.com/deepseek-ai/deepseek-harness/tar.gz/refs/heads/main -o dsh-src.tar.gz || " +
-                "curl -kfsSL --retry 3 -m 300 https://ghproxy.net/https://codeload.github.com/deepseek-ai/deepseek-harness/tar.gz/refs/heads/main -o dsh-src.tar.gz) && " +
-                "tar -xzf dsh-src.tar.gz && mv deepseek-harness-main " + wd + " && rm -f dsh-src.tar.gz); fi");
-
-        // 应用 WebUI 移动端补丁（移除“打开/收起侧边栏”按钮）；失败不阻塞安装
-        try {
-            String patchStr = readAsset("webui-sidebar.patch");
-            if (!patchStr.isEmpty()) {
-                java.io.File patchFile = new java.io.File(proot.getRootfsDir(), "root/dsha-webui.patch");
-                patchFile.getParentFile().mkdirs();
-                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(patchFile)) {
-                    fo.write(patchStr.getBytes(StandardCharsets.UTF_8));
-                }
-                runStep("应用 WebUI 移动端补丁", 93,
-                        "cd /root/" + wd + " && " +
-                        "(git apply --check /root/dsha-webui.patch 2>/dev/null && " +
-                        "git apply /root/dsha-webui.patch && echo '补丁已应用（已移除侧边栏开关按钮）') || " +
-                        "echo '补丁跳过（可能已应用或源码已更新）'");
-            }
-        } catch (Exception ignored) {
-        }
-
-        // 应用 bash 安全守卫补丁（bash 工具每次执行前 source dsh-guard.sh，防环境白名单绕过）；失败不阻塞
-        try {
-            String bgPatch = readAsset("bash-guard.patch");
-            if (!bgPatch.isEmpty()) {
-                java.io.File bgFile = new java.io.File(proot.getRootfsDir(), "root/dsha-bash-guard.patch");
-                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(bgFile)) {
-                    fo.write(bgPatch.getBytes(StandardCharsets.UTF_8));
-                }
-                runStep("应用 bash 守卫补丁", 93,
-                        "cd /root/" + wd + " && " +
-                        "(git apply --check /root/dsha-bash-guard.patch 2>/dev/null && " +
-                        "git apply /root/dsha-bash-guard.patch && echo 'bash 守卫补丁已应用') || " +
-                        "echo 'bash 守卫补丁跳过（可能已应用或源码已更新）'");
-            }
-        } catch (Exception ignored) {
-        }
-
-        // WebUI 老浏览器兼容补丁：AbortSignal.any/timeout polyfill（Chrome 118 以下会报 "is not a function"）
-        try {
-            String poly = readAsset("webui-polyfill.sh");
-            if (!poly.isEmpty()) {
-                java.io.File polyFile = new java.io.File(proot.getRootfsDir(), "root/dsha-webui-polyfill.sh");
-                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(polyFile)) {
-                    fo.write(poly.getBytes(StandardCharsets.UTF_8));
-                }
-                runStep("WebUI 浏览器兼容补丁", 93, "bash /root/dsha-webui-polyfill.sh; rm -f /root/dsha-webui-polyfill.sh");
-            }
-        } catch (Exception ignored) {
-        }
-
-        // 安装危险命令确认包装器（rootfs 内 rm/dd 等先弹确认，防止 agent/终端误删）
-        // 失败必须中断：安全功能没装好，安装不算完成
-        {
-            String inst = readAsset("rootfs-confirm-install.sh");
-            if (!inst.isEmpty()) {
-                java.io.File instFile = new java.io.File(proot.getRootfsDir(), "root/install-confirm.sh");
-                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(instFile)) {
-                    fo.write(inst.getBytes(StandardCharsets.UTF_8));
-                }
-                runStep("安装危险命令确认包装器", 93,
-                        "bash /root/install-confirm.sh && rm -f /root/install-confirm.sh");
-            }
-        }
-
-        // 准备 Node headers（已缓存则跳过；node-gyp 现场下载会连 nodejs.org，国内被墙）
-        runStep("准备 Node headers", 94,
-                "if [ ! -f /root/.cache/node-gyp/24.19.0/include/node/node.h ]; then " +
-                "mkdir -p /root/.cache/node-gyp/24.19.0 && cd /root/.cache/node-gyp/24.19.0 && " +
-                "(curl -kfsSL --retry 3 https://npmmirror.com/mirrors/node/v24.19.0/node-v24.19.0-headers.tar.gz -o headers.tar.gz || " +
-                "curl -kfsSL https://cdn.npmmirror.com/binaries/node/v24.19.0/node-v24.19.0-headers.tar.gz -o headers.tar.gz) && " +
-                "tar -xzf headers.tar.gz --strip-components=1 && rm -f headers.tar.gz && touch .install-stamp; " +
-                "else echo 'Node headers 已缓存，跳过下载'; fi");
-
-        // 关键：pnpm 10/11 默认忽略依赖构建脚本（node-pty 的 node-gyp 编译会被跳过），
-        // 必须把 node-pty 加入 onlyBuiltDependencies 白名单才会执行
-        runStep("允许原生模块构建（node-pty）", 94,
-                "cd /root/" + wd + " && " +
-                "(grep -q 'onlyBuiltDependencies' pnpm-workspace.yaml 2>/dev/null || " +
-                "printf '\\nonlyBuiltDependencies:\\n  - node-pty\\n' >> pnpm-workspace.yaml) && " +
-                // Ubuntu 24.04 无 /usr/bin/python（只有 python3），部分构建工具死认 python 命令
-                "(command -v python >/dev/null 2>&1 || ln -sf /usr/bin/python3 /usr/bin/python || true)");
-
-        setProgress("安装依赖 pnpm install（npmmirror 源）", 95);
-        try {
-            // 注意：npm 11 的 `npm config set disturl` 会报 "not a valid npm option"，
-            // 所以直接写 .npmrc 文件 + 环境变量（不经过 npm 配置校验）
-            runStep("安装依赖 pnpm install", 95,
-                    "cd /root/" + wd + " && " +
-                    "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc && " +
-                    "pnpm install");
-        } catch (Exception e) {
-            throw new Exception(e.getMessage() + "\n\n[原生模块编译失败提示]\n"
-                    + "1. Node headers 已预下载到 node-gyp 缓存（npmmirror 源），不依赖 nodejs.org\n"
-                    + "2. 工具链已自动补装（gcc/g++/make/python3），可重试本步骤\n"
-                    + "3. 若仍失败，可能是设备内存不足，可改选「预构建包」方式");
-        }
-
-        // 直接调用 node-gyp 编译 node-pty（绕开 npm/pnpm 的构建脚本管理）：
-        // 有预编译产物（prebuilds/linux-arm64/pty.node）则直接跳过编译；
-        // 编译失败时输出完整诊断日志（便于定位根因）
-        runStep("编译 node-pty（node-gyp）", 96,
-                "cd /root/" + wd + " && " +
-                "NP=$(ls -d node_modules/.pnpm/node-pty@*/node_modules/node-pty 2>/dev/null | head -1) && " +
-                "if [ -f \"$NP/prebuilds/linux-arm64/pty.node\" ]; then " +
-                "echo '检测到 node-pty 预编译产物，跳过 node-gyp 编译'; " +
-                "else cd \"$NP\" && " +
-                "GYP=/usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js && " +
-                "if [ ! -f \"$GYP\" ]; then GYP=$(find /usr/local/lib -maxdepth 8 -path '*/node-gyp/bin/node-gyp.js' 2>/dev/null | head -1); fi && " +
-                "echo \"node-gyp 路径: $GYP\" && " +
-                "export npm_config_disturl=https://npmmirror.com/mirrors/node && " +
-                "(node \"$GYP\" rebuild > /tmp/node-gyp.log 2>&1 || " +
-                "{ echo '--- node-gyp 编译失败，诊断信息 ---'; " +
-                "grep -E 'gyp ERR!|Error|error:|fatal' /tmp/node-gyp.log | head -25; exit 1; }); fi");
-
-        // 验证 node-pty 编译产物确实生成了（否则启动 Web UI 时必炸）
-        // 全局 dsh 命令：符号链接到 /usr/local/bin（终端可直接敲 dsh）
-        try {
-            runStep("安装 dsh 命令", 99,
-                    "ln -sf /root/" + wd + "/apps/cli/lib/bin.js /usr/local/bin/dsh && " +
-                    "chmod +x /usr/local/bin/dsh 2>/dev/null; echo 'dsh 命令已安装'");
-        } catch (Exception ignored) {
-        }
-
-        runStep("验证 pty.node 产物", 97,
-                "cd /root/" + wd + " && " +
-                "P=$(ls node_modules/.pnpm/node-pty@*/node_modules/node-pty/build/Release/pty.node 2>/dev/null | head -1); " +
-                "if [ -z \"$P\" ]; then P=$(ls node_modules/.pnpm/node-pty@*/node_modules/node-pty/prebuilds/linux-arm64/pty.node 2>/dev/null | head -1); fi; " +
-                "if [ -z \"$P\" ]; then " +
-                "echo 'ERROR: pty.node 未生成，node-pty 目录内容：'; " +
-                "ls -la node_modules/.pnpm/node-pty@*/node_modules/node-pty/ 2>/dev/null; " +
-                "ls -la node_modules/.pnpm/node-pty@*/node_modules/node-pty/build/ 2>/dev/null; " +
-                "exit 1; fi; " +
-                "echo \"pty.node 已就绪: $P\"");
-
-        setProgress("构建 deepseek-harness", 97);
-        runStep("构建 pnpm run build", 97, "cd /root/" + wd + " && pnpm run build");
-
-        runStep("写入 API key", 99,
-                "cd /root/" + wd + " && printf 'DEEPSEEK_API_KEY=%s\\n' '" + apiKey + "' > .env");
-        setProgress("deepseek-harness 构建完成", 99);
+        runStep("安装 Agent RP " + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7), 99,
+                "dsh plugin --profile web add /root/dsha-agent-rp.tgz && " +
+                "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
+                "rm -f /root/dsha-agent-rp.tgz");
     }
 
     // ================= 下载源：测速 + 用户自选 =================
 
     /** 统一下载流程：测速 → 弹窗自选源 → 下载（失败自动 fallback 其他源） */
     private void downloadWithPick(int task, String[] urls, String what, File dest,
-                                  int pBase, int pDiv) throws Exception {
+                                  int pBase, int pDiv, String expectedSha256) throws Exception {
         setProgress(what + "：测速中…（" + urls.length + " 个源并行测速）", pBase);
         long[] lat = proot.probeAll(urls, 6000);
         setProgress(what + "：请在弹窗中选择下载源", pBase + 1);
@@ -912,6 +755,13 @@ public class HarnessController {
                                 Math.min(99, pBase + 1 + pct / pDiv));
                     }
                 });
+                if (!proot.hasSha256(dest, expectedSha256)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                    //noinspection ResultOfMethodCallIgnored
+                    new File(dest.getAbsolutePath() + ".done").delete();
+                    throw new Exception("SHA-256 校验失败（源：" + hostOf(url) + "）");
+                }
                 ok = true;
                 break;
             } catch (Exception e) {
@@ -973,16 +823,12 @@ public class HarnessController {
 
     public boolean isAwaitingSourceChoice() { return awaitingSource; }
 
-    /** 待选源的展示文案（名称 + 延迟；git:// 为直连源码构建选项） */
+    /** 待选下载源的展示文案（名称 + 延迟）。 */
     public String[] getPendingSourceLabels() {
         if (pendingUrls == null || pendingLat == null) return new String[0];
         String[] labels = new String[pendingUrls.length];
         for (int i = 0; i < pendingUrls.length; i++) {
             String u = pendingUrls[i];
-            if (u.startsWith("git://")) {
-                labels[i] = "⚡ 直连 GitHub 源码构建（clone + 本地构建，无需预构建包）";
-                continue;
-            }
             long l = pendingLat[i];
             labels[i] = sourceLabel(u) + (l >= 0 ? "   延迟 " + l + "ms" : "   不可用 ✗");
         }
@@ -1045,40 +891,29 @@ public class HarnessController {
         }
     }
 
-    private String buildInstallScript() {
-        String s = readAsset("install.sh");
-        return s.replace("@@API_KEY@@", effectiveApiKey())
-                .replace("@@PORT@@", getPort())
-                .replace("@@MODEL@@", getModel())
-                .replace("@@PERMISSION_MODE@@", getPermissionMode());
+    /** 返回不含凭据的 Web UI 启动命令；敏感配置只通过 ProcessBuilder 环境传入。 */
+    public String startWebCommand() {
+        return legacyRuntimeCleanupCommand()
+                + "mkdir -p /root/.codex/pets /root/.dsh/plugins 2>/dev/null; "
+                + runCoreCommand();
     }
 
-    public String startWebCommand() {
-        // 局域网访问：deepseek-harness 官方 CLI 默认拒绝 --host 0.0.0.0，
-        // 需先打 lan-bind-patch.sh 放行（失败则回落到 127.0.0.1，服务保证能起）。
-        boolean lan = appContext.getSharedPreferences("deepseekharness", android.content.Context.MODE_PRIVATE)
-                .getBoolean("lan_mode", false);
-        boolean lanReady = lan && tryEnableLanBind();
-        StringBuilder sb = new StringBuilder();
-        sb.append("export DSH_HOME=/root/.dsh && ")
-          .append("export DEEPSEEK_API_KEY='").append(effectiveApiKey()).append("' && ")
-          .append("export DSH_PERMISSION_MODE=").append(getPermissionMode()).append(" && ")
-          // 危险命令确认：agent 在 rootfs 内的 rm/dd 等操作需用户确认
-          // PATH 包装器 + bash 工具 lib 补丁加载守卫（双保险；不设 BASH_ENV——它会污染
-          // RC6 插件初始化时子 shell 的环境，导致 dsh web 加载插件失败(index 24 崩溃)）
-          .append("export DSH_CONFIRM=1 && ")
-          // 预创建常见插件数据目录（防止插件扫描空目录崩溃拖垮 WebUI）
-          .append("mkdir -p /root/.codex/pets /root/.dsh/plugins 2>/dev/null; ")
-          // 局域网模式：补丁成功后绑定 0.0.0.0 并打印访问地址；失败只提示，不影响启动
-          .append(lanReady ? "echo '[DSHA] 局域网访问(App桥): http://$(hostname -I 2>/dev/null | cut -d' ' -f1):3081' && "
-                  : lan ? "echo '[DSHA] 局域网未开启(官方 0.0.0.0 未放行)，仅本机可访问' && " : "")
-          // 先拉起看门狗（后台），再 exec WebUI（前台阻塞）——顺序不能反，否则看门狗永不启动
-          .append("nohup bash /root/dsh-watchdog.sh >> /root/dsh-watchdog.log 2>&1 & ")
-          // 核心命令：源码目录存在走 node，否则自动回退全局 dsh（含 exec + 日志重定向）
-          .append(runCoreCommand(lanReady));
-        // 写入看门狗（重启脚本 = 启动核心命令），并拉起看门狗守护
-        writeWatchdogFiles(runCoreCommand(lanReady), parsePort());
-        return sb.toString();
+    /**
+     * 删除旧版启动器写入 rootfs 的明文凭据和独立监督脚本。
+     *
+     * <p>安装步骤和每次真实启动都执行，确保从旧版直接升级的用户无需手动重装步骤 ⑥。</p>
+     */
+    private String legacyRuntimeCleanupCommand() {
+        String legacyEnv = shellQuote("/root/" + detectWorkdir() + "/.env");
+        return "rm -rf /root/dsh-bin /root/dsh-guard.sh /root/dsh-confirm.sh; "
+                + "rm -f /root/dsh-watchdog.sh /root/dsh-web-restart.sh /root/dsh-cmd.txt "
+                + "/root/dsh-watchdog.log /root/dsh-watchdog-restart.log "
+                + legacyEnv + "; ";
+    }
+
+    /** Quotes one shell argument for the rootfs bash process. */
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     /** 依赖自愈命令片段：源码构建模式下，workspace 关键包缺失时自动重跑 pnpm install。
@@ -1093,16 +928,11 @@ public class HarnessController {
                 + "(timeout 90 pnpm install --offline 2>/dev/null || timeout 180 pnpm install) >> /root/deps-selfheal.log 2>&1; }; ";
     }
 
-    /** WebUI 实际启动命令核心（看门狗重启与正常启动共用）。
-     *  自动判断：源码目录存在 → cd + 依赖自愈 + node apps/cli/lib/bin.js web；
-     *  否则回退全局 dsh web（预构建/目录缺失场景）。含 exec 与日志重定向。 */
-    private String runCoreCommand(boolean lanReady) {
+    /** WebUI 实际启动命令核心，始终显式监听 loopback。 */
+    private String runCoreCommand() {
         int port = parsePort();
-        // 默认端口(3080)不显式传 --port —— 彻底避免 commander 报 'argument missing'；
-        // 只有用户自定义端口才追加 --port
-        String opts = "";
+        String opts = " --host 127.0.0.1";
         if (port != 3080) opts += " --port " + port;
-        if (lanReady) opts += " --host 0.0.0.0" + lanTrustArgs(); // 0.0.0.0 + 信任本机所有 IP（Host 头校验放行）
         String wd = detectWorkdir();
         return "if [ -d /root/" + wd + " ]; then cd /root/" + wd + "; " + depsSelfHeal()
                 + "exec node apps/cli/lib/bin.js web" + opts + " > ~/dsh-web.log 2>&1; "
@@ -1112,249 +942,38 @@ public class HarnessController {
                 + "else echo '[DSHA] 全局 dsh 不可用（悬空链接或未安装），请到分步安装页重装 ⑤ deepseek-harness'; exit 1; fi; fi";
     }
 
-    /** 生成 --trusted-host 参数：枚举本机所有非 loopback IPv4（WiFi/热点/有线），供 LAN Host 头校验放行 */
-    private String lanTrustArgs() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            java.util.Enumeration<java.net.NetworkInterface> nis = java.net.NetworkInterface.getNetworkInterfaces();
-            if (nis != null) while (nis.hasMoreElements()) {
-                java.net.NetworkInterface ni = nis.nextElement();
-                if (ni.isLoopback() || !ni.isUp()) continue;
-                java.util.Enumeration<java.net.InetAddress> addrs = ni.getInetAddresses();
-                if (addrs != null) while (addrs.hasMoreElements()) {
-                    java.net.InetAddress a = addrs.nextElement();
-                    if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress()) {
-                        sb.append(" --trusted-host ").append(a.getHostAddress());
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return sb.toString();
-    }
-
-    /** 用当前配置刷新看门狗文件（启动页可见时调用，确保旧坏命令被覆盖） */
-    public void ensureWatchdogFiles() {
-        boolean lan = appContext.getSharedPreferences("deepseekharness", android.content.Context.MODE_PRIVATE)
-                .getBoolean("lan_mode", false);
-        writeWatchdogFiles(runCoreCommand(lan), parsePort());
-    }
-
-    /**
-     * 看门狗：WebUI 崩溃/卡死（失联 3 次，约 90 秒）自动重启。
-     * 写入 /root/dsh-web-restart.sh + /root/dsh-cmd.txt（重启命令，含 cd+env）。
-     * 看门狗重启时读 dsh-cmd.txt（永远拿到最新命令，避免旧坏命令反复触发）。
-     * 幂等：watchdog 自身已在运行则直接退出。
-     */
-    private void writeWatchdogFiles(String restartCmd, int port) {
-        try {
-            java.io.File wdDir = new java.io.File(proot.getRootfsDir(), "root");
-            String restart =
-                    "#!/bin/bash\n" +
-                    "export DSH_HOME=/root/.dsh\n" +
-                    "export DEEPSEEK_API_KEY='" + effectiveApiKey() + "'\n" +
-                    "export DSH_PERMISSION_MODE=" + getPermissionMode() + "\n" +
-                    "export DSH_CONFIRM=1\n" +
-                    "cd /root/" + getWorkdir() + " || exit 1\n" +
-                    "mkdir -p /root/.codex/pets /root/.dsh/plugins 2>/dev/null\n" +
-                    restartCmd + "\n";
-            String watchdog =
-                    "#!/bin/bash\n" +
-                    "# DSHA 看门狗：WebUI 失联 3 次（约 90 秒）自动重启\n" +
-                    "# 幂等：已有看门狗实例则退出（[d] 技巧避免匹配到 pgrep 自身）\n" +
-                    "if pgrep -f '[d]sh-watchdog.sh' >/dev/null 2>&1; then exit 0; fi\n" +
-                    "PORT=" + port + "\n" +
-                    "FAIL=0\n" +
-                    "while true; do\n" +
-                    "  if curl -s -m 5 -o /dev/null \"http://127.0.0.1:$PORT/\"; then\n" +
-                    "    FAIL=0\n" +
-                    "  else\n" +
-                    "    FAIL=$((FAIL+1))\n" +
-                    "    echo \"$(date '+%F %T') WebUI 失联 $FAIL 次\" >> /root/dsh-watchdog.log\n" +
-                    "    if [ \"$FAIL\" -ge 3 ]; then\n" +
-                    "      echo \"$(date '+%F %T') WebUI 已失联，自动重启\" >> /root/dsh-watchdog.log\n" +
-                    "      pkill -f 'bin.js web' 2>/dev/null; pkill -f 'dsh web' 2>/dev/null\n" +
-                    "      sleep 2\n" +
-                    "      nohup bash /root/dsh-cmd.txt >> /root/dsh-watchdog-restart.log 2>&1 &\n" +
-                    "      FAIL=0\n" +
-                    "    fi\n" +
-                    "  fi\n" +
-                    "  sleep 30\n" +
-                    "done\n";
-            java.io.File wdScript = new java.io.File(wdDir, "dsh-watchdog.sh");
-            java.io.File rstScript = new java.io.File(wdDir, "dsh-web-restart.sh");
-            java.io.File cmdFile = new java.io.File(wdDir, "dsh-cmd.txt");
-            try (java.io.FileOutputStream a = new java.io.FileOutputStream(wdScript);
-                 java.io.FileOutputStream b = new java.io.FileOutputStream(rstScript);
-                 java.io.FileOutputStream cc = new java.io.FileOutputStream(cmdFile)) {
-                a.write(watchdog.getBytes(StandardCharsets.UTF_8));
-                b.write(restart.getBytes(StandardCharsets.UTF_8));
-                cc.write(restart.getBytes(StandardCharsets.UTF_8)); // 与 restart.sh 同内容，watchdog 读它
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    /**
-     * 局域网放行：把 assets 里的 lan-bind-patch.sh 写入 rootfs 执行，
-     * 移除 deepseek-harness CLI 对 --host 0.0.0.0 的拒绝（底层 webServer 本就支持）。
-     * 幂等；返回 true 表示本次可用 0.0.0.0。
-     */
-    private boolean tryEnableLanBind() {
-        if (lanBindReady) return true;
-        try {
-            String script = readAsset("lan-bind-patch.sh");
-            if (script.isEmpty()) return false;
-            java.io.File f = new java.io.File(proot.getRootfsDir(), "root/dsha-lan-patch.sh");
-            f.getParentFile().mkdirs();
-            try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) {
-                fo.write(script.getBytes(StandardCharsets.UTF_8));
-            }
-            String r = proot.execAndRead("bash /root/dsha-lan-patch.sh; rm -f /root/dsha-lan-patch.sh");
-            lanBindReady = r != null && (r.contains("LAN_PATCHED") || r.contains("LAN_ALREADY"));
-            return lanBindReady;
-        } catch (Throwable e) {
-            return false;
-        }
-    }
-
-    /** 检测本机局域网 IPv4 地址（免权限，NetworkInterface 枚举） */
-    public static String getLanAddress() {
-        try {
-            java.util.Enumeration<java.net.NetworkInterface> nis = java.net.NetworkInterface.getNetworkInterfaces();
-            while (nis != null && nis.hasMoreElements()) {
-                java.net.NetworkInterface ni = nis.nextElement();
-                if (!ni.isUp() || ni.isLoopback()) continue;
-                java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
-                while (as.hasMoreElements()) {
-                    java.net.InetAddress a = as.nextElement();
-                    if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress()) {
-                        String ip = a.getHostAddress();
-                        if (ip != null && (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) {
-                            return ip;
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
-    }
-
     private String stopWebCommand() {
-        // 兼容源码模式（bin.js web）与 RC6 模式（dsh web）
-        // 先杀看门狗，否则 watchdog 会把 WebUI 又拉起来
-        return "pkill -f dsh-watchdog.sh 2>/dev/null; "
-             + "pkill -f 'bin.js web' 2>/dev/null; pkill -f 'dsh web' 2>/dev/null; echo stopped";
+        return "pkill -f 'bin.js web' 2>/dev/null; pkill -f 'dsh web' 2>/dev/null; echo stopped";
     }
 
     private String statusCommand() {
         return "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:" + getPort() + "/ 2>/dev/null || echo 000";
     }
 
-    // ================= Termux 模式 =================
-    public boolean isTermuxInstalled() { return TermuxBridge.isInstalled(appContext); }
-    public void openTermuxInstall() { TermuxBridge.openInstall(appContext); }
-
-    private String buildTermuxInstallScript() {
-        String s = readAsset("install-termux.sh");
-        return s.replace("@@API_KEY@@", effectiveApiKey())
-                .replace("@@PERMISSION_MODE@@", getPermissionMode());
-    }
-
-    /** 通过 Termux 安装 deepseek-harness */
-    public void installViaTermux() {
-        setProgress("提交安装任务到 Termux", 5);
-        try {
-            TermuxBridge.runScript(appContext, buildTermuxInstallScript(), null);
-            setState("", 30, "已提交到 Termux 执行，请切到 Termux 查看进度", "", false);
-        } catch (Throwable e) {
-            setState("", 0, "", errMsg("提交失败：", e), false);
-        }
-    }
-
-    private String startWebTermuxCommand() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("export PATH=$HOME/dsh-bin:$PATH && ")
-          .append("cd ~/").append(getWorkdir()).append(" && ")
-          .append("export DEEPSEEK_API_KEY=\"").append(effectiveApiKey()).append("\" && ")
-          .append("export DSH_PERMISSION_MODE=\"").append(getPermissionMode()).append("\" && ")
-          .append("nohup node apps/cli/lib/bin.js web > ~/dsh-web.log 2>&1 & echo started");
-        return sb.toString();
-    }
-
-    /** 通过 Termux 启动 Web UI */
-    public void startWebViaTermux() {
-        setProgress("正在启动 Web UI", 0);
-        try {
-            TermuxBridge.runScript(appContext, startWebTermuxCommand(), null);
-            setState("", 100, "已提交启动，稍候在「启动」页打开预览", "", false);
-        } catch (Throwable e) {
-            setState("", 0, "", errMsg("启动失败：", e), false);
-        }
-    }
-
-    public void stopWebViaTermux() {
-        try {
-            TermuxBridge.runScript(appContext,
-                    "pkill -f 'bin.js web' 2>/dev/null; echo stopped", null);
-        } catch (Throwable ignored) {
-        }
-    }
-
     // ================= 启动 / 停止 =================
-    private static final String GUARD_VERSION = "8";
-
-    /** 确保 rootfs 内危险命令确认包装器已部署（版本不匹配则强制重装，幂等） */
-    public void ensureDangerGuard() {
-        try {
-            // 版本标记：旧版包装器/守卫不升级是之前漏拦截的根因，必须强制刷新
-            String ver = proot.execAndRead("cat /root/dsh-bin/.version 2>/dev/null || echo 0");
-            if (ver != null && ver.trim().equals(GUARD_VERSION)) return;
-            String inst = readAsset("rootfs-confirm-install.sh");
-            if (inst.isEmpty()) return;
-            // 清掉旧版（含旧 dsh-bin/守卫脚本），避免残留旧包装器
-            proot.execChecked("rm -rf /root/dsh-bin /root/dsh-guard.sh /root/dsh-confirm.sh && echo CLEARED");
-            java.io.File f = new java.io.File(proot.getRootfsDir(), "root/install-confirm.sh");
-            if (f.getParentFile() != null) f.getParentFile().mkdirs();
-            try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) {
-                fo.write(inst.getBytes(StandardCharsets.UTF_8));
-            }
-            proot.execChecked("bash /root/install-confirm.sh && rm -f /root/install-confirm.sh");
-        } catch (Exception ignored) {
-            // 环境未安装等场景静默
-        }
-    }
-
-    /** 给已构建的 bash 工具 lib 直接打补丁（强制每次执行前加载守卫，不依赖重新 build）
-     *  失败时写 /root/dsh-guard-patch.log（不影响启动，日志可查） */
-    public void ensureBashGuardPatch() {
-        try {
-            // RC6（npm 全局安装，依赖可能是嵌套或扁平布局，用 find 通配兼容两种）；
-            // 源码版：packages/shell/bash-local
-            String wd = getWorkdir();
-            proot.execAndRead(
-                    "F=$(find /usr/local/lib/node_modules -path '*/@deepseek-ai/dsh-bash-local/lib/index.js' 2>/dev/null | head -1); " +
-                    "if [ -z \"$F\" ]; then F=/root/" + wd + "/packages/shell/bash-local/lib/index.js; fi; " +
-                    "if [ ! -f \"$F\" ]; then echo \"守卫补丁: 未找到 bash 工具 lib\" > /root/dsh-guard-patch.log; " +
-                    "elif grep -q 'dsh-guard' \"$F\"; then echo LIB_ALREADY; " +
-                    "else sed -i 's|command: request\\.command|command: `source /root/dsh-guard.sh 2>/dev/null; ${request.command}`|' \"$F\" " +
-                    "&& grep -q 'dsh-guard' \"$F\" && echo LIB_PATCHED || echo \"守卫补丁: patch 失败\" > /root/dsh-guard-patch.log; fi");
-        } catch (Exception ignored) {
-        }
-    }
-
     public void startWeb() {
+        if (BuildConfig.MOCK_RUNTIME) {
+            try {
+                mockWeb.start(parsePort());
+                setState("", 100, "Mock Web UI: http://127.0.0.1:" + getPort(), "", false);
+            } catch (IOException e) {
+                setState("", 0, "", errMsg("Mock Web UI 启动失败：", e), false);
+            }
+            return;
+        }
         if (webProcess != null && webProcess.isAlive()) {
             return; // 已在运行，避免重复启动
         }
-        IO.execute(() -> {
+        long generation = webGeneration.incrementAndGet();
+        WEB_IO.execute(() -> {
             try {
                 setProgress("正在启动 Web UI", 0);
                 proot.ensureRuntimeFiles();
-                ensureDangerGuard(); // 安全包装器缺失则自动补装
-                ensureBashGuardPatch(); // bash 工具 lib 强制加载守卫（不依赖重装）
-                Process p = proot.execRootfs(startWebCommand());
+                Process p = proot.execRootfs(startWebCommand(), webEnvironment());
+                if (webGeneration.get() != generation) {
+                    p.destroy();
+                    return;
+                }
                 webProcess = p;
                 // 阻塞读取输出，保持 proot+node 进程存活（后台 nohup 会被 --kill-on-exit 杀掉）
                 String out = proot.drainOutput(p);
@@ -1368,22 +987,39 @@ public class HarnessController {
                             "if [ -n \"$L\" ] && [ \"$L\" -gt 50 ]; then sed -n \"$((L-8)),$((L))p\" ~/dsh-web.log 2>/dev/null; fi; " +
                             "tail -c 500 ~/dsh-web.log 2>/dev/null");
                 }
+                if (webGeneration.get() != generation) return;
+                webProcess = null;
                 String tail = out.length() > 600 ? out.substring(out.length() - 600) : out;
                 setState("", 0, "", "Web UI 意外退出：\n" + tail, false);
             } catch (Throwable e) {
+                if (webGeneration.get() != generation) return;
+                webProcess = null;
                 setState("", 0, "", errMsg("启动出错：", e), false);
             }
         });
     }
 
+    /** Web UI 的敏感配置只存在于受 Android 管理的子进程环境中。 */
+    private Map<String, String> webEnvironment() {
+        Map<String, String> environment = new HashMap<>();
+        environment.put("DEEPSEEK_API_KEY", effectiveApiKey());
+        environment.put("DSH_PERMISSION_MODE", getPermissionMode());
+        environment.put("DSH_HOME", "/root/.dsh");
+        return environment;
+    }
+
     public void stopWeb() {
+        if (BuildConfig.MOCK_RUNTIME) {
+            mockWeb.stop();
+            setState("", 0, "Mock Web UI 已停止", "", false);
+            return;
+        }
+        webGeneration.incrementAndGet();
+        Process p = webProcess;
+        webProcess = null;
+        if (p != null) p.destroy();
         IO.execute(() -> {
             try {
-                Process p = webProcess;
-                if (p != null) {
-                    p.destroy();
-                    webProcess = null;
-                }
                 proot.execAndRead(stopWebCommand());
                 setState("", 0, "已停止后台服务", "", false);
             } catch (Exception ignored) {
@@ -1391,7 +1027,28 @@ public class HarnessController {
         });
     }
 
+    /** 由 Android 前台服务监督器请求一次完整重启。 */
+    public void restartWeb() {
+        if (BuildConfig.MOCK_RUNTIME) {
+            mockWeb.stop();
+            startWeb();
+            return;
+        }
+        webGeneration.incrementAndGet();
+        Process p = webProcess;
+        webProcess = null;
+        if (p != null) p.destroy();
+        IO.execute(() -> {
+            proot.execAndRead(stopWebCommand());
+            startWeb();
+        });
+    }
+
     public void checkStatus() {
+        if (BuildConfig.MOCK_RUNTIME) {
+            setState("", 0, mockWeb.isRunning() ? "状态码：200 (mock)" : "状态码：000 (mock)", "", false);
+            return;
+        }
         IO.execute(() -> {
             try {
                 proot.ensureRuntimeFiles();
@@ -1403,95 +1060,33 @@ public class HarnessController {
         });
     }
 
-    // ================= 配置备份 / 重置（防死机无法恢复） =================
+    // ================= 配置重置 =================
 
     private File rootfsFile(String rel) {
         return new File(proot.getRootfsDir(), rel);
     }
 
-    /**
-     * 备份关键配置到 App 私有目录（可通过 MT 管理器 data/files/backup 拷出）。
-     * 备份内容：.env + 整个 .dsh（含 settings.yaml、对话记录等）。
-     * 返回备份目录绝对路径；失败返回 null。
-     */
-    public String backupConfig() {
-        try {
-            File backupRoot = new File(appContext.getFilesDir(), "backup");
-            File dir = new File(backupRoot, "config-" +
-                    new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
-                            .format(new java.util.Date()));
-            dir.mkdirs();
-            int n = 0;
-            File env = rootfsFile("root/" + getWorkdir() + "/.env");
-            if (env.isFile()) {
-                copyFile(env, new File(dir, "env-" + getWorkdir() + ".txt"));
-                n++;
-            }
-            File dsh = rootfsFile("root/.dsh");
-            if (dsh.isDirectory()) {
-                copyDir(dsh, new File(dir, "dsh"));
-                n++;
-            }
-            return n > 0 ? dir.getAbsolutePath() : null;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** 重置配置：删除 settings.yaml + .env（保留对话记录），并重写 .env。 */
+    /** 重置 DSH 设置文件；保留会话与 Android Keystore 中的 API Key。 */
     public String resetConfig() {
         try {
-            boolean any = false;
             File settings = rootfsFile("root/.dsh/settings.yaml");
-            if (settings.isFile()) {
-                //noinspection ResultOfMethodCallIgnored
-                settings.delete();
-                any = true;
-            }
-            File env = rootfsFile("root/" + getWorkdir() + "/.env");
-            if (env.isFile()) {
-                //noinspection ResultOfMethodCallIgnored
-                env.delete();
-                any = true;
-            }
-            writeEnvFile();
-            return any
-                    ? "配置已重置，对话记录已保留\n（.env 已按当前配置重写）"
-                    : "没有可重置的配置（.env 已重写）";
+            if (!settings.isFile()) return "没有可重置的 DSH 设置";
+            return settings.delete()
+                    ? "DSH 设置已重置；对话记录与 API Key 均已保留"
+                    : "重置失败：无法删除 settings.yaml";
         } catch (Exception e) {
             return errMsg("重置失败：", e);
         }
     }
 
-    /** 用当前 App 配置重写 rootfs 内的 .env */
-    private void writeEnvFile() throws Exception {
-        File env = rootfsFile("root/" + getWorkdir() + "/.env");
-        if (env.getParentFile() != null) env.getParentFile().mkdirs();
-        try (java.io.FileOutputStream out = new java.io.FileOutputStream(env)) {
-            out.write(("DEEPSEEK_API_KEY=" + effectiveApiKey() + "\n")
-                    .getBytes(StandardCharsets.UTF_8));
-        }
-    }
-
+    /** 复制应用私有目录中的普通文件。 */
     private void copyFile(File src, File dst) throws Exception {
         if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
         try (java.io.FileInputStream in = new java.io.FileInputStream(src);
              java.io.FileOutputStream out = new java.io.FileOutputStream(dst)) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-        }
-    }
-
-    private void copyDir(File srcDir, File dstDir) throws Exception {
-        File[] children = srcDir.listFiles();
-        if (children == null) return;
-        for (File c : children) {
-            if (c.isDirectory()) {
-                copyDir(c, new File(dstDir, c.getName()));
-            } else {
-                copyFile(c, new File(dstDir, c.getName()));
-            }
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
         }
     }
     // ================= 插件控制器 =================
@@ -2215,7 +1810,9 @@ public class HarnessController {
 
 
     private String copyToDownloads(java.io.File src, String name) {
-        // 方案1：MediaStore（Android 10+ 免权限）
+        // Android 10+ 通过 MediaStore 导出，无需存储权限。旧系统没有无权限写入
+        // Downloads 的等价接口，因此明确返回失败，由界面提示用户升级系统。
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return null;
         try {
             android.content.ContentValues cv = new android.content.ContentValues();
             cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -2233,19 +1830,6 @@ public class HarnessController {
                 }
                 return android.os.Environment.getExternalStoragePublicDirectory(
                         android.os.Environment.DIRECTORY_DOWNLOADS) + "/DSHA/" + name;
-            }
-        } catch (Exception ignored) {
-        }
-        // 方案2：All files access 直写（Android 11+ 授权后）
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) {
-                java.io.File dir = new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
-                        android.os.Environment.DIRECTORY_DOWNLOADS), "DSHA");
-                if (dir.isDirectory() || dir.mkdirs()) {
-                    java.io.File dst = new java.io.File(dir, name);
-                    copyFile(src, dst);
-                    return dst.getAbsolutePath();
-                }
             }
         } catch (Exception ignored) {
         }

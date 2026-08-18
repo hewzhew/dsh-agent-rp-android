@@ -4,17 +4,30 @@ plugins {
 
 android {
     namespace 'com.deepseekharness.app'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
-        applicationId "com.dsh.client"
+        applicationId "com.dsh.agentrp.preview"
         minSdk 26
         targetSdk 34
-        versionCode 16
-        versionName "1.1.0"
-        // 面向 ARM64 设备（deepseek-harness 的 node-pty 等原生模块需 arm64）
-        ndk {
-            abiFilters 'arm64-v8a'
+        versionCode 1
+        versionName "0.1.0-spike.1"
+    }
+
+    flavorDimensions 'runtime'
+    productFlavors {
+        real {
+            dimension 'runtime'
+            buildConfigField 'boolean', 'MOCK_RUNTIME', 'false'
+            ndk {
+                abiFilters 'arm64-v8a'
+            }
+        }
+        mock {
+            dimension 'runtime'
+            applicationIdSuffix '.mock'
+            versionNameSuffix '-mock'
+            buildConfigField 'boolean', 'MOCK_RUNTIME', 'true'
         }
     }
 
@@ -42,14 +55,9 @@ android {
     }
 
     buildFeatures {
-        aidl = true
+        buildConfig = true
     }
 
-    sourceSets {
-        main {
-            aidl.srcDirs = ['src/main/aidl']
-        }
-    }
 }
 
 dependencies {
@@ -58,10 +66,52 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.fragment:fragment:1.6.2'
     implementation 'androidx.viewpager2:viewpager2:1.0.0'
-    implementation 'dev.rikka.shizuku:api:13.1.5'
-    implementation 'dev.rikka.shizuku:provider:13.1.5'
-    // 内置浏览器内核（GeckoView）：系统 WebView 版本过低时的替代内核
-    implementation 'org.mozilla.geckoview:geckoview:126.0.20240526221752'
-    // MT 管理器官方「注入文件提供器」编程版：免 ROOT 访问本 App 私有 data 目录（工作区）
-    debugImplementation 'com.github.L-JINBIN:MTDataFilesProvider:v1.0.0'
+}
+
+tasks.register('verifyRuntimePolicy') {
+    group = 'verification'
+    description = 'Checks pinned artifacts and the loopback-only runtime policy.'
+    inputs.files(
+            'src/main/java/com/deepseekharness/app/HarnessController.java',
+            'src/main/java/com/deepseekharness/app/RuntimeManifest.java',
+            'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
+    doLast {
+        def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
+        [
+                'curl -k',
+                '--host 0.0.0.0',
+                'refs/heads/main',
+                'export DEEPSEEK_API_KEY',
+                'writeEnvFile',
+                'ensureWatchdogFiles',
+                'TermuxBridge'
+        ].each { forbidden ->
+            if (controller.contains(forbidden)) {
+                throw new GradleException("Forbidden runtime pattern: ${forbidden}")
+            }
+        }
+        if (!controller.contains('--host 127.0.0.1')) {
+            throw new GradleException('Web UI command must bind explicitly to 127.0.0.1')
+        }
+
+        [
+                'src/main/assets/install.sh',
+                'src/main/assets/install-termux.sh',
+                'src/main/assets/rootfs-confirm-install.sh',
+                'src/main/assets/lan-bind-patch.sh',
+                'src/main/assets/bash-guard.patch'
+        ].each { removed ->
+            if (file(removed).exists()) throw new GradleException("Removed asset returned: ${removed}")
+        }
+
+        def bundle = file('src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+                .digest(bundle.bytes).encodeHex().toString()
+        def expected = '9536a5a7f565f3089fde5b48b2ef6f259a343f1d9dca58dbfe824b1f1e9791c6'
+        if (digest != expected) throw new GradleException('Bundled Agent RP digest does not match RuntimeManifest')
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn tasks.named('verifyRuntimePolicy')
 }

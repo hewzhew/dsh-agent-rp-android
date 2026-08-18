@@ -30,6 +30,13 @@
             android:inputType="textPassword" />
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="密钥由 Android Keystore 加密保存；界面不会回显已保存的完整密钥。"
+            android:textColor="#999999"
+            android:textSize="12sp" />
+
+        <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
@@ -66,41 +73,11 @@
             android:layout_height="wrap_content" />
 
         <CheckBox
-            android:id="@+id/config_confirm_shell"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="危险 Shell 操作需确认（删除/格式化/卸载/重启等）" />
-
-        <CheckBox
-            android:id="@+id/config_check_update"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="启动时检查更新" />
-
-        <CheckBox
             android:id="@+id/config_desktop_mode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
             android:text="电脑模式（WebUI 预览用桌面浏览器标识）" />
-
-        <CheckBox
-            android:id="@+id/config_gecko_core"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="内置浏览器内核（系统 WebView 过旧时使用，加载稍慢）" />
-
-        <CheckBox
-            android:id="@+id/config_lan_mode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="局域网访问（同网段设备可打开 WebUI，注意安全）" />
-
-        <CheckBox
-            android:id="@+id/config_rc6"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="使用 RC6 版本（npm 安装，插件兼容性更好；需重装第 4 步）" />
 
         <Button
             android:id="@+id/config_save"

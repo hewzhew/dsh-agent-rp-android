@@ -123,7 +123,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="⑥ 安全与补丁" />
+            android:text="⑥ 运行时兼容准备" />
 
         <Button
             android:id="@+id/install_uninstall"
@@ -137,7 +137,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:lineSpacingExtra="4dp"
-            android:text="安装流程（分 4 步，可单独安装/重装/更新）：\n① Linux 环境：proot + Ubuntu rootfs（约 30MB）\n② 基础工具：apt 换国内源 + curl/git/python3/make/xz\n③ Node.js：v24.19.0\n④ deepseek-harness：预构建包 或 直连 GitHub 源码构建\n\n每个下载源都有多个镜像，自动测速选最快；\n每一步都能单独重装，比如只更新 deepseek-harness 就点第 4 步。\n第 4 步可选「直连 GitHub 源码构建」：不走预构建包，\n直接从 GitHub 克隆源码并用 pnpm 构建（较慢但最稳）。\n\n全程约 5~15 分钟，请保持网络与屏幕常亮。"
+            android:text="安装流程（6 步，可单独安装/重装）：\n① Ubuntu rootfs 24.04.4（SHA-256 校验）\n② 基础工具：apt + curl/git/python3/make/xz\n③ Node.js 24.19.0（SHA-256 校验）\n④ Node 附加工具：pnpm/node-gyp\n⑤ deepseek-harness 0.1.0-rc.6\n⑥ 运行时目录准备与旧版敏感文件清理\n\n镜像只影响下载速度，所有镜像必须匹配清单摘要才会解压。\n全程约 5~15 分钟，请保持网络与屏幕常亮。"
             android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

@@ -1,22 +1,14 @@
 package com.deepseekharness.app;
 
 import android.Manifest;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.PowerManager;
-import android.provider.Settings;
-import android.view.LayoutInflater;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.CheckBox;
-import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -25,9 +17,6 @@ import androidx.fragment.app.Fragment;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
 public class MainActivity extends AppCompatActivity {
-
-    /** 当前前台 Activity（HttpShellService 用它弹确认框）；null = 不在前台 */
-    public static volatile MainActivity current = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,7 +42,7 @@ public class MainActivity extends AppCompatActivity {
 
         // 首次启动进入引导页
         SharedPreferences prefs = getSharedPreferences("deepseekharness", MODE_PRIVATE);
-        if (!prefs.getBoolean("welcomed", false)) {
+        if (!BuildConfig.MOCK_RUNTIME && !prefs.getBoolean("welcomed", false)) {
             startActivity(new Intent(this, WelcomeActivity.class));
             finish();
             return;
@@ -68,14 +57,16 @@ public class MainActivity extends AppCompatActivity {
         hideSystemUI();
 
         requestPermissions();
-        requestBatteryOptimization();
-        maybeShowBackupReminder();
-        maybeCheckUpdate();
 
         BottomNavigationView nav = findViewById(R.id.bottom_nav);
 
         if (savedInstanceState == null) {
-            switchFragment(new InstallFragment());
+            if (BuildConfig.MOCK_RUNTIME) {
+                nav.setSelectedItemId(R.id.nav_launch);
+                switchFragment(new LaunchFragment());
+            } else {
+                switchFragment(new InstallFragment());
+            }
         }
 
         nav.setOnItemSelectedListener(item -> {
@@ -121,55 +112,13 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        current = this;
         TaskNotifier.appInForeground = true;
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        current = null;
         TaskNotifier.appInForeground = false;
-    }
-
-    private void requestBatteryOptimization() {
-        // 电池优化白名单（保活更稳，跳转系统设置让用户一键允许）
-        try {
-            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                i.setData(Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    // ================= 检查更新 =================
-    /** 后台静默检查 GitHub Releases；发现新版弹窗（取消 = 本次忽略该版本） */
-    private void maybeCheckUpdate() {
-        final SharedPreferences prefs = getSharedPreferences("deepseekharness", MODE_PRIVATE);
-        if (!prefs.getBoolean("check_update", true)) return;
-        final String ignored = prefs.getString("ignored_version", "");
-        final String current;
-        try {
-            current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Exception e) {
-            return;
-        }
-        new Thread(() -> {
-            String tag = UpdateChecker.checkLatestVersion();
-            if (tag == null || tag.equals(ignored)) return;
-            if (!UpdateChecker.isNewer(tag, current)) return;
-            runOnUiThread(() -> new AlertDialog.Builder(this)
-                    .setTitle("发现新版本 " + tag)
-                    .setMessage("当前版本 v" + current + "\n是否前往下载？")
-                    .setPositiveButton("更新", (d, w) -> AboutDialog.openBrowser(
-                            this, "https://github.com/qiannianhuanxiang/DSHA/releases/latest"))
-                    .setNegativeButton("取消", (d, w) -> prefs.edit()
-                            .putString("ignored_version", tag).apply())
-                    .show());
-        }).start();
     }
 
     private void hideSystemUI() {
@@ -181,79 +130,6 @@ public class MainActivity extends AppCompatActivity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-    }
-
-    // ================= 备份提醒 =================
-    // 提醒频率分级：默认每 6 次 → 勾选"少提醒我"依次升级为 15 / 30 / 100 次
-    private static final int[] REMIND_INTERVALS = {6, 15, 30, 100};
-
-    private void maybeShowBackupReminder() {
-        SharedPreferences prefs = getSharedPreferences("deepseekharness", MODE_PRIVATE);
-        int count = prefs.getInt("launch_count", 0) + 1;
-        int level = prefs.getInt("reminder_level", 0);
-        int last = prefs.getInt("last_reminded", 0);
-        prefs.edit().putInt("launch_count", count).apply();
-        int interval = REMIND_INTERVALS[Math.min(level, REMIND_INTERVALS.length - 1)];
-        if (count - last < interval) return;
-
-        View box = LayoutInflater.from(this).inflate(R.layout.dialog_remind_backup, null);
-        CheckBox lessCb = box.findViewById(R.id.remind_less);
-        String[] labels = {
-                "少提醒我（改为每 15 次提醒）",
-                "少提醒我（改为每 30 次提醒）",
-                "少提醒我（改为每 100 次提醒）"
-        };
-        if (level < labels.length) {
-            lessCb.setText(labels[level]);
-        } else {
-            lessCb.setVisibility(View.GONE);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("建议备份数据")
-                .setMessage("已启动 " + count + " 次，建议把配置和对话记录导出到\n"
-                        + "Download/DSHA 备份，防止意外丢失。")
-                .setView(box)
-                .setPositiveButton("立即备份", (d, w) -> {
-                    confirmReminder(prefs, level, lessCb, count);
-                    startBackup();
-                })
-                .setNegativeButton("取消", (d, w) ->
-                        confirmReminder(prefs, level, lessCb, count))
-                .show();
-    }
-
-    private void confirmReminder(SharedPreferences prefs, int level,
-                                 CheckBox lessCb, int count) {
-        if (lessCb != null && lessCb.isChecked()) {
-            prefs.edit().putInt("reminder_level", level + 1).apply();
-        }
-        prefs.edit().putInt("last_reminded", count).apply();
-    }
-
-    /** 后台执行全量备份，完成后弹窗告知目录并可复制路径 */
-    private void startBackup() {
-        Toast.makeText(this, "正在备份，请稍候…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            String path = BackupManager.backupToExternal(this, HarnessController.get(this));
-            runOnUiThread(() -> {
-                if (path == null) {
-                    Toast.makeText(this, "备份失败：环境可能未安装或空间不足", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                new AlertDialog.Builder(this)
-                        .setTitle("备份完成")
-                        .setMessage("已导出到：\n" + path)
-                        .setPositiveButton("复制路径", (d, w) -> {
-                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(ClipData.newPlainText("backup", path));
-                                Toast.makeText(this, "路径已复制", Toast.LENGTH_SHORT).show();
-                            }
-                        })
-                        .setNegativeButton("好", null)
-                        .show();
-            });
-        }).start();
     }
 
     @Override

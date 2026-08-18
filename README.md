@@ -1,65 +1,49 @@
-# DSHA
+# Agent RP Android Spike
 
-**DeepSeek Harness 安卓启动器** —— 在手机上跑 deepseek-harness 的一体化方案，无需 Termux、无需 ROOT。
+这是基于 [DSHA](https://github.com/qiannianhuanxiang/DSHA) 的本地加固技术验证 fork，用原生 Android 壳在 arm64 设备中启动固定版本的 DeepSeek Harness 与 Agent RP。当前只用于本地研究，不提供发布版 APK。
 
-内置 proot + Ubuntu rootfs，一键（或分步）安装 deepseek-harness，内嵌 WebView 直接使用 Web UI。
+## 当前范围
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+- 原生 Android 配置、安装、启动与 WebView 界面。
+- App 私有目录中的 PRoot + Ubuntu 24.04.4 arm64。
+- Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.6。
+- 内置 Agent RP 提交 `6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb`。
+- Android 前台服务监督唯一的 DSH Web 进程。
 
-## ✨ 功能
+不包含 Termux、Shizuku、设备 Shell、局域网代理、外部文件提供器、明文备份或 rootfs 看门狗。
 
-| 功能 | 说明 |
-|---|---|
-| **分步安装** | 4 个步骤（rootfs / 基础工具 / Node.js / deepseek-harness），每步可单独重装、更新，不重复下载 |
-| **多源测速** | 每个下载源都有多个镜像（清华/阿里云/华为云/腾讯云/南大/哈工大/npmmirror…），并行测速后弹窗自选 |
-| **直连源码构建** | 不依赖预构建包，直接从 GitHub 克隆源码 + pnpm 本地构建，自动修复 node-pty 等原生模块编译问题 |
-| **Web UI 预览** | 启动后自动检测就绪并弹出全屏预览，支持重启/停止 |
-| **免 ROOT 文件共享** | 集成 MT 管理器官方文件提供器，直接浏览/编辑 App 私有数据（工作区、配置、日志） |
-| **配置备份/重置** | 一键备份配置（防死机），重置配置时保留对话记录 |
-| **设备 Shell 桥接** | 通过 Shizuku 让智能体直接在设备上执行 shell 命令 |
-| **WebUI 移动端适配** | 自动移除侧边栏开关等移动端无效功能 |
+## 安全模型
 
-## 🚀 快速上手
+- DSH 只监听 `127.0.0.1`，WebView 只允许当前 loopback 端口留在应用内。
+- 外部 HTTPS 链接交给系统浏览器；非 HTTPS 外部导航被阻止。
+- API Key 由 Android Keystore 加密保存，只通过 `ProcessBuilder.environment()` 交给 DSH 子进程。
+- API Key 不写入 shell 命令、`.env`、日志或重启脚本。
+- Ubuntu 与 Node 可以从多个镜像下载，但必须匹配运行时清单中的官方 SHA-256 才会解压。
+- Agent RP tarball 随 APK 签名并校验固定 SHA-256。
+- 应用标识为 `com.dsh.agentrp.preview`，可与社区 DSHA 并存。
 
-1. 安装 APK（仅 arm64）
-2. 「配置」页填入 DeepSeek API key
-3. 「安装」页点一键安装（约 10~30 分钟，多源测速自选）
-4. 「启动」页启动 Web UI，自动打开预览
+## 本地构建
 
-## 🧰 Agent Skills（智能体技能包）
+需要 JDK 21、Android SDK Platform 36 与 Build Tools 34。项目自带 Gradle 8.14.3 Wrapper，不包含本机 SDK/JDK 绝对路径。
 
-配套的智能体技能，位于 [`agent-skills/`](agent-skills/)：
-
-| 技能 | 说明 |
-|---|---|
-| `device-shell` | 通过 ADB 或本地 Shizuku HTTP 桥（127.0.0.1:3090）在安卓设备上执行 shell 命令 |
-| `screen-ocr-operator` | 指挥官模式：OCR/视觉模型 + ADB 批量操作屏幕，最少往返 |
-
-复制到 agent 技能目录即可使用：
-
-```bash
-cp -r agent-skills/device-shell ~/.agents/skills/
-cp -r agent-skills/screen-ocr-operator ~/.agents/skills/
+```powershell
+$env:JAVA_HOME = "<JDK 21>"
+$env:ANDROID_HOME = "<Android SDK>"
+.\gradlew.bat :app:assembleRealDebug
 ```
 
-## 🔧 构建
+`preBuild` 会自动运行 `verifyRuntimePolicy`，检查 loopback 绑定、禁止的旧桥接代码以及内置 Agent RP 摘要。
 
-```sh
-./build.sh   # 需要 Gradle 8.5 + Android SDK/NDK 26 + JDK 17
+若已启动 x86_64 Android 模拟器，可以构建并验收不含 PRoot 的 mock flavor：
+
+```powershell
+.\scripts\smoke-mock.ps1 -Serial emulator-5554
 ```
 
-## 🧱 技术架构
+脚本拒绝任何非模拟器设备，并验证前台服务、loopback HTTP 与 WebView 页面；截图写入忽略提交的 `build/dsha-mock-smoke.png`。
 
-- **UI**：原生 Android（Java）+ Material3 + BottomNavigationView
-- **执行层**：Termux 官方 `proot` 二进制（`/system/bin/linker64` 启动，绕过 Android 10+ W^X）
-- **rootfs**：Ubuntu base 24.04 arm64（约 30MB，多镜像下载）
-- **运行时**：Node.js 24 + pnpm + deepseek-harness（预构建包或源码构建）
-- **文件共享**：MT 管理器 `MTDataFilesProvider` 编程注入
-- **设备命令**：Shizuku + 内置 HTTP 桥（127.0.0.1:3090）
+## 限制
 
-## ⚠️ 注意
-
-- 仅支持 arm64-v8a 设备，Android 8.0+
-- 环境存储在 App 私有空间，卸载即清除（可先用「备份配置」）
-- 设备 Shell 能力需要安装并授权 [Shizuku](https://shizuku.rikka.app/)
-- QQ交流群960636357🐧
+- 当前 APK 仅包含 `arm64-v8a` PRoot 运行时。
+- x86_64 模拟器不能执行真实 PRoot；请使用 `mockDebug` 验收原生界面、前台服务和 loopback WebView 链路。
+- 技术验证阶段不自动安装到真机、不覆盖其他应用，也不配置发布签名。

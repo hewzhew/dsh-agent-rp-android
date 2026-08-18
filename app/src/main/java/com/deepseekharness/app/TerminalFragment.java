@@ -96,7 +96,6 @@ public class TerminalFragment extends Fragment {
     }
 
     private void startShell() {
-        c.ensureDangerGuard(); // 危险确认包装器缺失则自动补装（装新 APK 后无需重装第 4 步）
         Process p = shell;
         if (p != null && p.isAlive() && readerThread != null && readerThread.isAlive()) {
             return; // 会话已在后台跑，本页只是重新绑定输出视图

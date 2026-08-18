@@ -1,11 +1,5 @@
 package com.deepseekharness.app;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -15,29 +9,17 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-
-/** 工作区管理模块：工作目录配置、环境信息、无 ROOT 文件共享（MT 注入文件提供器） */
+/** Manages the app-private DSH workspace without exposing device shell or plaintext exports. */
 public class WorkspaceFragment extends Fragment {
 
-    private HarnessController c;
-    private final ActivityResultLauncher<String[]> pickBackup =
-            registerForActivityResult(new ActivityResultContracts.OpenDocument(),
-                    uri -> {
-                        if (uri != null) restoreBackup(uri);
-                    });
+    private HarnessController controller;
     private EditText workdirEdit;
-    private TextView infoText, shareStatusText, shizukuStatusText;
-    private SharedPreferences prefs;
+    private TextView infoText;
 
     @Nullable
     @Override
@@ -48,170 +30,60 @@ public class WorkspaceFragment extends Fragment {
 
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
-        c = HarnessController.get(requireContext());
-        prefs = requireContext().getSharedPreferences("deepseekharness", 0);
+        controller = HarnessController.get(requireContext());
         workdirEdit = view.findViewById(R.id.workspace_path);
         infoText = view.findViewById(R.id.workspace_info);
-        shareStatusText = view.findViewById(R.id.workspace_share_status);
-        shizukuStatusText = view.findViewById(R.id.workspace_shizuku_status);
-        Button applyBtn = view.findViewById(R.id.workspace_apply);
-        Button shizukuAuthBtn = view.findViewById(R.id.workspace_shizuku_auth);
-        Button clearBtn = view.findViewById(R.id.workspace_clear);
-        Button backupBtn = view.findViewById(R.id.workspace_backup);
-        Button restoreBtn = view.findViewById(R.id.workspace_restore);
-        Button resetBtn = view.findViewById(R.id.workspace_reset);
+        Button applyButton = view.findViewById(R.id.workspace_apply);
+        Button clearButton = view.findViewById(R.id.workspace_clear);
+        Button resetButton = view.findViewById(R.id.workspace_reset);
 
-        workdirEdit.setText(c.getWorkdir());
+        workdirEdit.setText(controller.getWorkdir());
         refreshInfo();
 
-        applyBtn.setOnClickListener(v -> {
-            String wd = workdirEdit.getText().toString().trim();
-            if (!wd.isEmpty()) {
-                c.setWorkdir(wd);
-                refreshInfo();
-                Toast.makeText(requireContext(), "工作区已更新", Toast.LENGTH_SHORT).show();
-            }
-        });
-
-        shizukuAuthBtn.setOnClickListener(v -> {
-            if (!ShizukuShell.isAvailable()) {
-                Toast.makeText(requireContext(), "请先安装并启动 Shizuku", Toast.LENGTH_LONG).show();
+        applyButton.setOnClickListener(v -> {
+            String workdir = workdirEdit.getText().toString().trim();
+            if (!workdir.matches("[A-Za-z0-9._-]{1,64}")) {
+                Toast.makeText(requireContext(),
+                        "目录名只能包含字母、数字、点、下划线和短横线",
+                        Toast.LENGTH_LONG).show();
                 return;
             }
-            ShizukuShell.requestPermission((code, grantResult) -> refreshShizukuStatus());
-            refreshShizukuStatus();
-        });
-
-        clearBtn.setOnClickListener(v -> {
-            c.getProot().uninstall();
+            controller.setWorkdir(workdir);
             refreshInfo();
-            Toast.makeText(requireContext(), "已清除环境", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "工作区已更新", Toast.LENGTH_SHORT).show();
         });
 
-        backupBtn.setOnClickListener(v -> {
-            Toast.makeText(requireContext(), "正在备份，请稍候…", Toast.LENGTH_SHORT).show();
-            new Thread(() -> {
-                String path = BackupManager.backupToExternal(requireContext(), c);
-                if (getActivity() == null) return;
-                getActivity().runOnUiThread(() -> {
-                    if (path == null) {
-                        Toast.makeText(requireContext(), "备份失败：环境可能未安装", Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    new AlertDialog.Builder(requireContext())
-                            .setTitle("备份完成")
-                            .setMessage("已导出到：\n" + path)
-                            .setPositiveButton("复制路径", (d, w) -> {
-                                ClipboardManager cm = (ClipboardManager) requireContext()
-                                        .getSystemService(Context.CLIPBOARD_SERVICE);
-                                if (cm != null) {
-                                    cm.setPrimaryClip(ClipData.newPlainText("backup", path));
-                                    Toast.makeText(requireContext(), "路径已复制", Toast.LENGTH_SHORT).show();
-                                }
-                            })
-                            .setNegativeButton("好", null)
-                            .show();
-                });
-            }).start();
-        });
-
-        resetBtn.setOnClickListener(v -> new AlertDialog.Builder(requireContext())
-                .setTitle("重置配置？")
-                .setMessage("将删除 settings.yaml 和 .env（对话记录保留），并重新写入 .env。")
-                .setPositiveButton("重置", (d, w) -> {
-                    String r = c.resetConfig();
-                    Toast.makeText(requireContext(), r, Toast.LENGTH_LONG).show();
-                })
+        resetButton.setOnClickListener(v -> new AlertDialog.Builder(requireContext())
+                .setTitle("重置 DSH 设置？")
+                .setMessage("将删除 settings.yaml；会话和 Android Keystore 中的 API Key 保留。")
+                .setPositiveButton("重置", (dialog, which) -> Toast.makeText(
+                        requireContext(), controller.resetConfig(), Toast.LENGTH_LONG).show())
                 .setNegativeButton("取消", null)
                 .show());
 
-        restoreBtn.setOnClickListener(v ->
-                pickBackup.launch(new String[]{"*/*"}));
-    }
-
-    private void restoreBackup(Uri uri) {
-        new AlertDialog.Builder(requireContext())
-                .setTitle("恢复备份？")
-                .setMessage("将用备份文件覆盖当前的配置和对话记录。\n建议先停止 Web UI 再恢复。")
-                .setPositiveButton("恢复", (d, w) -> doRestore(uri))
+        clearButton.setOnClickListener(v -> new AlertDialog.Builder(requireContext())
+                .setTitle("清除整个运行环境？")
+                .setMessage("这会删除 Ubuntu、DSH、插件和全部本机会话，无法撤销。")
+                .setPositiveButton("清除", (dialog, which) -> {
+                    controller.getProot().uninstall();
+                    refreshInfo();
+                    Toast.makeText(requireContext(), "运行环境已清除", Toast.LENGTH_LONG).show();
+                })
                 .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void doRestore(Uri uri) {
-        Toast.makeText(requireContext(), "正在恢复，请稍候…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            try {
-                File tmp = new File(c.getProot().getRootfsDir(), "root/.dsha-restore.tar.gz");
-                if (tmp.getParentFile() != null) tmp.getParentFile().mkdirs();
-                try (InputStream in = requireContext().getContentResolver().openInputStream(uri);
-                     FileOutputStream out = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                }
-                // 解压到 /root（备份包内含 .dsh、<wd>/.env、dsh-web.log）
-                c.getProot().execChecked("cd /root && tar -xzf .dsha-restore.tar.gz 2>/dev/null; "
-                        + "test -d .dsh && echo OK || echo EMPTY");
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-                // 同步 API key：恢复的 .env 写回 App 配置，避免下次启动被覆盖
-                String env = c.getProot().execAndRead(
-                        "cat /root/" + c.getWorkdir() + "/.env 2>/dev/null");
-                if (env != null) {
-                    for (String line : env.split("\n")) {
-                        if (line.startsWith("DEEPSEEK_API_KEY=")) {
-                            String key = line.substring("DEEPSEEK_API_KEY=".length()).trim();
-                            if (!key.isEmpty()) c.setApiKey(key);
-                            break;
-                        }
-                    }
-                }
-                if (getActivity() == null) return;
-                getActivity().runOnUiThread(() ->
-                        Toast.makeText(requireContext(), "恢复完成（API key 已同步）",
-                                Toast.LENGTH_LONG).show());
-            } catch (Exception e) {
-                if (getActivity() != null) {
-                    getActivity().runOnUiThread(() -> Toast.makeText(requireContext(),
-                            "恢复失败：" + e.getMessage(), Toast.LENGTH_LONG).show());
-                }
-            }
-        }).start();
+                .show());
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (c != null) refreshInfo();
+        if (controller != null) refreshInfo();
     }
 
     private void refreshInfo() {
-        String envState = c.isHarnessInstalled() ? "✅ 已安装"
-                : c.getProot().isInstalled() ? "🔄 环境已就绪" : "📦 未安装";
-        infoText.setText("环境状态：" + envState
-                + "\n\n工作区（rootfs 内）：/root/" + c.getWorkdir()
-                + "\n\n安装完成后该目录即为 deepseek-harness 源码。");
-        refreshShareStatus();
-    }
-
-    private void refreshShareStatus() {
-        shareStatusText.setText("文件提供器已就绪（MT 官方注入，无需 ROOT）\n\n"
-                + "用法：MT 管理器 → 侧拉栏 → 添加本地存储 → 选择「DSHA」\n\n"
-                + "工作区在：data → files → linux → ubuntu → root → " + c.getWorkdir() + "\n"
-                + "配置在：data → files → linux → ubuntu → root → .dsh\n\n"
-                + "（若 MT 里看不到内容，先打开本 App 保持进程运行）");
-        refreshShizukuStatus();
-    }
-
-    private void refreshShizukuStatus() {
-        if (shizukuStatusText == null) return;
-        if (!ShizukuShell.isAvailable()) {
-            shizukuStatusText.setText("Shizuku 未安装或未启动\n（装好 Shizuku 后，在这里授权）");
-        } else if (ShizukuShell.hasPermission()) {
-            shizukuStatusText.setText("✅ Shizuku 已授权，助手可执行设备 shell 命令");
-        } else {
-            shizukuStatusText.setText("Shizuku 已就绪，点击「授权 Shizuku」");
-        }
+        String state = controller.isHarnessInstalled() ? "已安装"
+                : controller.getProot().isInstalled() ? "Linux 环境已就绪" : "未安装";
+        infoText.setText("环境状态：" + state
+                + "\n\n工作区：/root/" + controller.getWorkdir()
+                + "\n\n技术验证版不向其他应用暴露私有目录，也不导出含会话或密钥的明文备份。");
     }
 }
