@@ -45,7 +45,7 @@ Agent RP 日常开发使用独立的 `dev` 应用，直接连接电脑上的 DSH
 .\scripts\install-agent-rp-dev.ps1
 ```
 
-开发版的包名带 `.dev` 后缀，脚本只使用 `adb install -r` 和 USB reverse，不会卸载应用或清除真实版数据。
+开发版的包名带 `.dev` 后缀，脚本只使用 `adb install -r` 和 USB reverse，不会卸载应用或清除真实版数据。该模式把目录选择固定为 DSH 的浏览器内流程，避免 USB reverse 被误判为电脑本地操作者。
 
 若已启动 x86_64 Android 模拟器，可以构建并验收不含 PRoot 的 mock flavor：
 

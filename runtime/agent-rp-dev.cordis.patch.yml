@@ -1,0 +1,7 @@
+# The Android WebView is the operator even though USB reverse makes the desktop
+# server appear loopback-local. Keep directory selection inside the browser.
+- id: directory-picker
+  disabled: true
+- insert:
+    - id: directory-picker-browse
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'

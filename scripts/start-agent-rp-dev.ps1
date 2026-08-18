@@ -15,6 +15,7 @@ $LogDir = Join-Path $AndroidRoot 'build\agent-rp-dev-logs'
 $Node = (Get-Command node -ErrorAction Stop).Source
 $DshBin = Join-Path $DshRoot 'apps\cli\src\bin.ts'
 $TsdownBin = Join-Path $AgentRpRoot 'node_modules\tsdown\dist\run.mjs'
+$DevPatch = Join-Path $AndroidRoot 'runtime\agent-rp-dev.cordis.patch.yml'
 $Endpoint = "http://127.0.0.1:$DevPort/api/agent-rp/characters"
 
 if (-not (Test-Path -LiteralPath $DshBin -PathType Leaf)) {
@@ -22,6 +23,9 @@ if (-not (Test-Path -LiteralPath $DshBin -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath $TsdownBin -PathType Leaf)) {
     throw "Agent RP dependencies are missing. Run pnpm install in $AgentRpRoot"
+}
+if (-not (Test-Path -LiteralPath $DevPatch -PathType Leaf)) {
+    throw "Android development profile patch not found: $DevPatch"
 }
 
 New-Item -ItemType Directory -Force -Path $DevHome, $LogDir | Out-Null
@@ -95,7 +99,7 @@ try {
 
     $Server = Start-Process -FilePath $Node `
         -ArgumentList @('--import', 'tsx/esm', $DshBin, '--profile', 'web',
-            '--host', '127.0.0.1', '--port', [string]$DevPort) `
+            '--patch', $DevPatch, '--host', '127.0.0.1', '--port', [string]$DevPort) `
         -WorkingDirectory $DshRoot `
         -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LogDir 'dsh-web.log') `
