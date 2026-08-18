@@ -186,6 +186,8 @@ public class LaunchFragment extends Fragment {
         diagnosticsBtn = view.findViewById(R.id.launch_diagnostics);
         controls = view.findViewById(R.id.launch_controls);
         externalDevelopment = RuntimeMode.isExternalDev();
+        boolean mockSmoke = BuildConfig.MOCK_RUNTIME
+                && MainActivity.ACTION_START_MOCK_SMOKE.equals(requireActivity().getIntent().getAction());
 
         initPreview();
 
@@ -271,7 +273,10 @@ public class LaunchFragment extends Fragment {
         diagnosticsBtn.setOnClickListener(v -> exportDiagnostics());
 
         // 切模块回来也重新验证三项就绪条件，不因仅有进程而过早打开页面。
-        if (externalDevelopment) {
+        if (mockSmoke) {
+            statusText.setText("正在打开 Mock Web UI…");
+            pollWebReady();
+        } else if (externalDevelopment) {
             statusText.setText("正在连接真实 Agent RP 开发服务…");
             pollWebReady();
         } else if (c.isWebRunning()) {

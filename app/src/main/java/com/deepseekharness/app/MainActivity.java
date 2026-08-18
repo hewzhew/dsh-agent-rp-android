@@ -18,6 +18,9 @@ import com.google.android.material.bottomnavigation.BottomNavigationView;
 
 public class MainActivity extends AppCompatActivity {
 
+    static final String ACTION_START_MOCK_SMOKE =
+            "com.deepseekharness.app.action.START_MOCK_SMOKE";
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -49,6 +52,19 @@ public class MainActivity extends AppCompatActivity {
         }
 
         setContentView(R.layout.activity_main);
+
+        // Instrumentation enters through the exported Activity, then the app
+        // itself starts its private Service. Only the mock flavor honors this
+        // action; real and development builds ignore it.
+        if (BuildConfig.MOCK_RUNTIME
+                && ACTION_START_MOCK_SMOKE.equals(getIntent().getAction())) {
+            Intent service = new Intent(this, HarnessService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+        }
 
         // 沉浸式全屏（隐藏状态栏 + 系统导航栏）
         Window window = getWindow();
