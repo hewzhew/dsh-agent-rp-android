@@ -113,13 +113,17 @@ try {
         if ($Server.HasExited) { throw "DSH Web exited with code $($Server.ExitCode)." }
         try {
             $response = Invoke-WebRequest -UseBasicParsing -Uri $Endpoint -TimeoutSec 2
-            if ($response.StatusCode -eq 200) {
-                $ready = $true
-                break
+            if ($response.StatusCode -eq 200 -and
+                    $response.Headers['Content-Type'] -like 'application/json*') {
+                $payload = $response.Content | ConvertFrom-Json
+                if ($payload.format -eq 0 -and $null -ne $payload.entries) {
+                    $ready = $true
+                    break
+                }
             }
         } catch {
-            Start-Sleep -Milliseconds 500
         }
+        Start-Sleep -Milliseconds 500
     }
     if (-not $ready) { throw "Agent RP endpoint did not become ready within 90 seconds: $Endpoint" }
 

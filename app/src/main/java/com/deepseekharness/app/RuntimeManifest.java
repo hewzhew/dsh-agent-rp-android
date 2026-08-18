@@ -37,12 +37,12 @@ public final class RuntimeManifest {
     public static final String NATIVE_HOST_PATCH_GUEST =
             "/root/.dsh/profiles/web/native-host.cordis.patch.yml";
     public static final String AGENT_RP_COMMIT =
-            "6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb";
-    public static final String AGENT_RP_PACKAGE_VERSION = "0.0.0-rc.151";
+            "164138553dfcfe3232f4c35d18e6744eb567aa3c";
+    public static final String AGENT_RP_PACKAGE_VERSION = "0.0.0-rc.152";
     public static final String AGENT_RP_ASSET =
-            "dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz";
+            "dsh-external-dsh-agent-rp-0.0.0-rc.152.tgz";
     public static final String AGENT_RP_SHA256 =
-            "9536a5a7f565f3089fde5b48b2ef6f259a343f1d9dca58dbfe824b1f1e9791c6";
+            "daa4424e23148326c5cde7a31cdb1cb419c268d0c11cc6d53d88bbeb41fb93d8";
 
     private RuntimeManifest() {
     }
