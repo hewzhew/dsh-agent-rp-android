@@ -65,6 +65,45 @@ function Test-ManifestVersion([string]$Path, [string]$ExpectedVersion) {
     }
 }
 
+function Invoke-SmokeJson(
+    [string]$Uri,
+    [string]$Origin,
+    [string]$Method = 'GET',
+    [object]$Body = $null
+) {
+    $arguments = @{
+        UseBasicParsing = $true
+        Uri = $Uri
+        Method = $Method
+        TimeoutSec = 10
+        Headers = @{ accept = 'application/json'; origin = $Origin }
+    }
+    if ($null -ne $Body) {
+        $arguments.ContentType = 'application/json'
+        $arguments.Body = [System.Text.Encoding]::UTF8.GetBytes(
+            ($Body | ConvertTo-Json -Depth 16 -Compress))
+    }
+    $response = Invoke-WebRequest @arguments
+    if ($response.StatusCode -ne 200 -or
+            $response.Headers['Content-Type'] -notlike 'application/json*') {
+        throw "Smoke request did not return JSON success: $Method $Uri"
+    }
+    return $response.Content | ConvertFrom-Json
+}
+
+function Invoke-SmokeRpc([string]$Origin, [string]$Method, [object]$Payload) {
+    $envelope = Invoke-SmokeJson -Uri "$Origin/api/$Method" -Origin $Origin -Method 'POST' -Body ([ordered]@{
+        type = 'client-request'
+        rpcId = "bundled-agent-rp-$Method"
+        method = $Method
+        payload = $Payload
+    })
+    if ($envelope.result.ok -ne $true) {
+        throw "DSH RPC failed during bundled Agent RP smoke: $Method - $($envelope.result.error.message)"
+    }
+    return $envelope.result.value
+}
+
 if (Test-SmokePortInUse) {
     throw "Port $Port is already in use."
 }
@@ -129,7 +168,8 @@ if ($SourceDshRoot) {
 
 $PreviousDshHome = $env:DSH_HOME
 $Server = $null
-$Endpoint = "http://127.0.0.1:$Port/api/agent-rp/characters"
+$Origin = "http://127.0.0.1:$Port"
+$Endpoint = "$Origin/api/agent-rp/characters"
 $Timer = [System.Diagnostics.Stopwatch]::StartNew()
 try {
     $env:DSH_HOME = $SmokeDshHome
@@ -184,11 +224,85 @@ try {
         throw "Bundled Agent RP endpoint did not become ready within 90 seconds: $Endpoint"
     }
 
+    $SelectedGreeting = 'The reusable character resource is ready.'
+    $Card = [ordered]@{
+        spec = 'chara_card_v2'
+        spec_version = '2.0'
+        data = [ordered]@{
+            name = 'Android assembly smoke'
+            description = 'Synthetic SillyTavern card used only inside an isolated smoke profile.'
+            personality = 'Deterministic.'
+            scenario = 'Bundled runtime verification.'
+            first_mes = 'Agent RP is running independently.'
+            mes_example = ''
+            creator_notes = ''
+            system_prompt = ''
+            post_history_instructions = ''
+            alternate_greetings = @($SelectedGreeting)
+            tags = @('smoke')
+            creator = 'dsh-android'
+            character_version = '1.0'
+            extensions = [ordered]@{}
+        }
+    }
+    $Import = Invoke-SmokeJson -Uri "$Endpoint/import?filename=android-assembly-smoke.json" `
+        -Origin $Origin -Method 'POST' -Body $Card
+    if ($Import.format -ne 0 -or $Import.outcome -ne 'created' -or
+            $Import.entry.name -ne 'Android assembly smoke' -or
+            -not ($Import.entry.id -is [string])) {
+        throw 'Bundled Agent RP could not import a synthetic SillyTavern character resource.'
+    }
+    $CharacterId = $Import.entry.id
+    $Library = Invoke-SmokeJson -Uri $Endpoint -Origin $Origin
+    if (-not @($Library.entries | Where-Object { $_.id -eq $CharacterId })) {
+        throw 'Imported SillyTavern character was not retained in the Agent RP library.'
+    }
+
+    $WorkspacePath = Join-Path $SmokeRoot 'workspace'
+    New-Item -ItemType Directory -Path $WorkspacePath | Out-Null
+    $Workspace = Invoke-SmokeRpc -Origin $Origin -Method 'workspace.create' -Payload ([ordered]@{
+        path = $WorkspacePath
+    })
+    $WorkspaceId = $Workspace.workspace.workspaceId
+    if (-not ($WorkspaceId -is [string]) -or $WorkspaceId -eq '') {
+        throw 'Bundled DSH did not create the isolated smoke Workspace.'
+    }
+    $SourceSession = Invoke-SmokeRpc -Origin $Origin -Method 'session.create' -Payload ([ordered]@{
+        workspaceId = $WorkspaceId
+    })
+    if (-not ($SourceSession.sessionId -is [string]) -or $SourceSession.sessionId -eq '') {
+        throw 'Bundled DSH did not create the source Session for Agent RP launch.'
+    }
+    $Launch = Invoke-SmokeJson -Uri "$Origin/api/agent-rp/sessions" -Origin $Origin -Method 'POST' -Body ([ordered]@{
+        format = 0
+        sourceSessionId = $SourceSession.sessionId
+        kind = 'character'
+        characterId = $CharacterId
+        greetingIndex = 1
+    })
+    if ($Launch.format -ne 0 -or -not ($Launch.sessionId -is [string]) -or
+            $Launch.sessionId -eq '' -or $Launch.title -ne 'Android assembly smoke') {
+        throw 'Bundled Agent RP did not launch a Session from the retained character resource.'
+    }
+    $History = Invoke-SmokeRpc -Origin $Origin -Method 'session.history' -Payload ([ordered]@{
+        sessionId = $Launch.sessionId
+    })
+    $EventTypes = @($History.events | ForEach-Object { $_.event.type })
+    $AssistantTexts = @($History.events |
+        Where-Object { $_.event.type -eq 'assistant/message' } |
+        ForEach-Object { $_.event.data.message.content } |
+        Where-Object { $_.type -eq 'text' } |
+        ForEach-Object { $_.text })
+    if ($EventTypes -notcontains 'agent-rp/character-card-seed' -or
+            $AssistantTexts -notcontains $SelectedGreeting) {
+        throw 'Launched Agent RP Session did not retain its character seed and selected greeting.'
+    }
+
     $Timer.Stop()
     Write-Host "Bundled Agent RP smoke passed: $ExpectedVersion"
     Write-Host "DSH runtime: $DshRuntimeLabel"
     Write-Host "Endpoint: $Endpoint"
-    Write-Host "Install + cold start: $($Timer.ElapsedMilliseconds) ms"
+    Write-Host "Profile install + cold start + character Session launch: $($Timer.ElapsedMilliseconds) ms"
     Write-Host "Logs: $Logs"
 } catch {
     $Timer.Stop()
