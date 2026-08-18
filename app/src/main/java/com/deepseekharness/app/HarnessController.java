@@ -227,53 +227,22 @@ public class HarnessController {
     public String getWorkdir() { return prefs.getString("workdir", "deepseek-harness"); }
     public void setWorkdir(String v) { prefs.edit().putString("workdir", v).apply(); }
 
-    /** 实际工作目录自愈：prefs 指定名不存在时，扫描 rootfs /root 下含 apps/cli/lib/bin.js 的目录并回写 */
-    public String detectWorkdir() {
-        String wd = getWorkdir();
-        if (workdirExists(wd)) return wd;
-        try {
-            java.io.File root = new java.io.File(proot.getRootfsDir(), "root");
-            java.io.File[] dirs = root.isDirectory() ? root.listFiles(java.io.File::isDirectory) : null;
-            if (dirs != null) for (java.io.File d : dirs) {
-                if (new java.io.File(d, "apps/cli/lib/bin.js").isFile()
-                        || new java.io.File(d, "lib/bin.js").isFile()) {
-                    prefs.edit().putString("workdir", d.getName()).apply();
-                    return d.getName();
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return wd;
-    }
-
-    private boolean workdirExists(String wd) {
-        try {
-            return new java.io.File(proot.getRootfsDir(), "root/" + wd + "/apps/cli/lib/bin.js").isFile()
-                    || new java.io.File(proot.getRootfsDir(), "root/" + wd + "/lib/bin.js").isFile();
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     public String effectiveApiKey() {
         return getApiKey();
     }
 
     public ProotBootstrap getProot() { return proot; }
 
-    /** 是否已安装 deepseek-harness（跟随自定义工作区路径；RC6 模式检查 dsh 命令） */
+    /** 是否已安装清单固定的全局 DSH 命令。 */
     public boolean isHarnessInstalled() {
         if (BuildConfig.MOCK_RUNTIME) return true;
-        if (useRc6()) {
-            try {
-                String r = proot.execAndRead("command -v dsh 2>/dev/null || echo MISSING");
-                // execAndRead 出错会返回 "ERROR: ..." 前缀，须排除，避免误判已安装
-                return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
-            } catch (Exception e) {
-                return false;
-            }
+        try {
+            String r = proot.execAndRead("command -v dsh 2>/dev/null || echo MISSING");
+            // execAndRead 出错会返回 "ERROR: ..." 前缀，须排除，避免误判已安装
+            return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
+        } catch (Exception e) {
+            return false;
         }
-        return proot.isHarnessInstalled(getWorkdir());
     }
 
     /** Web UI 进程是否在运行 */
@@ -392,45 +361,17 @@ public class HarnessController {
         }
     }
 
-    /** 第 4 步完成判定：已装 + node-pty 就绪。RC6 用一次 proot 进程查完（省一次子进程，降低卡顿） */
+    /** 第 ⑤ 步完成判定：固定 DSH、Agent RP 与 node-pty 均已就绪。 */
     private boolean isHarnessReady() {
-        if (useRc6()) {
-            try {
-                String r = proot.execAndRead(
-                        "command -v dsh >/dev/null 2>&1 && " +
-                        "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
-                        "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
-                return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
-            } catch (Exception e) {
-                return false;
-            }
-        }
-        return proot.isHarnessInstalled(getWorkdir()) && hasPtyNode();
-    }
-
-    /** 检查 node-pty 编译产物（pty.node）是否就绪（RC6 模式查 npm 包，源码模式查项目目录） */
-    private boolean hasPtyNode() {
         try {
-            if (useRc6()) {
-                String r = proot.execAndRead(
-                        "find /usr/local/lib/node_modules -maxdepth 8 -path '*/node-pty/build/Release/pty.node' 2>/dev/null | head -1; " +
-                        "find /usr/local/lib/node_modules -maxdepth 8 -path '*/node-pty/prebuilds/linux-arm64/pty.node' 2>/dev/null | head -1");
-                // execAndRead 出错返回 "ERROR: ..." 前缀，须排除（不能把执行失败当成有 pty.node）
-                return r != null && !r.startsWith("ERROR") && !r.trim().isEmpty();
-            }
-            File wdDir = new File(proot.getRootfsDir(), "root/" + getWorkdir());
-            File pnpmDir = new File(wdDir, "node_modules/.pnpm");
-            if (!pnpmDir.isDirectory()) return false;
-            File[] ptyDirs = pnpmDir.listFiles((d, n) -> n.startsWith("node-pty@"));
-            if (ptyDirs == null) return false;
-            for (File d : ptyDirs) {
-                File base = new File(d, "node_modules/node-pty");
-                if (new File(base, "build/Release/pty.node").isFile()) return true;
-                if (new File(base, "prebuilds/linux-arm64/pty.node").isFile()) return true;
-            }
-        } catch (Throwable ignored) {
+            String r = proot.execAndRead(
+                    "command -v dsh >/dev/null 2>&1 && " +
+                    "test -f /root/.dsh/profiles/web/node_modules/@dsh-external/dsh-agent-rp/package.json && " +
+                    "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
+            return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
+        } catch (Exception e) {
+            return false;
         }
-        return false;
     }
 
     /** 检查文件是否为有效的 xz 压缩包（魔数 FD 37 7A 58 5A） */
@@ -660,12 +601,7 @@ public class HarnessController {
     /** ⑤ 安装清单固定的 deepseek-harness 版本。 */
     private void installHarness() throws Exception {
         requireRootfs();
-        installHarnessRc6();
-    }
-
-    /** 技术验证版只运行清单固定的 RC6。 */
-    public boolean useRc6() {
-        return true;
+        installPinnedHarness();
     }
 
     /** 字节格式化：134833152 -> "134.8MB"，1.33GB -> "1.33GB" */
@@ -680,11 +616,11 @@ public class HarnessController {
         return bytes + "B";
     }
 
-    private void installHarnessRc6() throws Exception {
+    private void installPinnedHarness() throws Exception {
         requireRootfs();
         requireTools();
-        setProgress("安装 RC6（npm 全局安装 @deepseek-ai/dsh）", 91);
-        runStep("RC6 安装环境准备", 92,
+        setProgress("安装 DSH " + RuntimeManifest.DSH_VERSION, 91);
+        runStep("DSH 安装环境准备", 92,
                 "npm config set allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs --location=user 2>/dev/null; " +
                 "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc");
         runStep("安装 " + RuntimeManifest.DSH_NPM_SPEC, 95,
@@ -692,7 +628,7 @@ public class HarnessController {
                 "echo \">> npm 退出码: ${PIPESTATUS[0]}\"; " +
                 "if [ \"${PIPESTATUS[0]}\" != 0 ]; then echo 'npm 安装失败，请重试或检查网络'; exit 1; fi; " +
                 "npm list -g " + RuntimeManifest.DSH_NPM_SPEC + " --depth=0 >/dev/null");
-        runStep("编译 node-pty 原生模块", 98,
+        runStep("准备 node-pty 原生模块", 98,
                 "node-gyp --version >/dev/null 2>&1 || npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -2; " +
                 "npty_dir=$(find /usr/local/lib/node_modules -maxdepth 6 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
                 "if [ -z \"$npty_dir\" ]; then " +
@@ -701,14 +637,15 @@ public class HarnessController {
                 "echo '--- @deepseek-ai 目录 ---'; ls /usr/local/lib/node_modules/@deepseek-ai/ 2>&1; " +
                 "echo '--- dsh 命令 ---'; command -v dsh || echo 'dsh 不存在'; " +
                 "exit 1; fi; " +
-                "if [ ! -f \"$npty_dir/build/Release/pty.node\" ]; then " +
-                "(cd \"$npty_dir\" && node-gyp rebuild > /tmp/rc6-gyp.log 2>&1) || " +
-                "{ echo 'node-pty 编译失败：'; tail -10 /tmp/rc6-gyp.log 2>&1; exit 1; }; fi; " +
+                "if [ ! -f \"$npty_dir/build/Release/pty.node\" ] && " +
+                "[ ! -f \"$npty_dir/prebuilds/linux-arm64/pty.node\" ]; then " +
+                "(cd \"$npty_dir\" && node-gyp rebuild > /tmp/dsh-node-pty-gyp.log 2>&1) || " +
+                "{ echo 'node-pty 编译失败：'; tail -10 /tmp/dsh-node-pty-gyp.log 2>&1; exit 1; }; fi; " +
                 "(test -f \"$npty_dir/build/Release/pty.node\" || " +
                 "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") && " +
-                "echo 'pty.node 已就绪' && command -v dsh && echo 'RC6 安装完成'");
+                "echo 'pty.node 已就绪' && command -v dsh && echo 'DSH 安装完成'");
         installBundledAgentRp();
-        setProgress("RC6 安装完成", 100);
+        setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
     }
 
     /** 安装与当前 APK 一起签名、并由运行时清单固定摘要的 Agent RP 包。 */
@@ -904,7 +841,7 @@ public class HarnessController {
      * <p>安装步骤和每次真实启动都执行，确保从旧版直接升级的用户无需手动重装步骤 ⑥。</p>
      */
     private String legacyRuntimeCleanupCommand() {
-        String legacyEnv = shellQuote("/root/" + detectWorkdir() + "/.env");
+        String legacyEnv = shellQuote("/root/" + getWorkdir() + "/.env");
         return "rm -rf /root/dsh-bin /root/dsh-guard.sh /root/dsh-confirm.sh; "
                 + "rm -f /root/dsh-watchdog.sh /root/dsh-web-restart.sh /root/dsh-cmd.txt "
                 + "/root/dsh-watchdog.log /root/dsh-watchdog-restart.log "
@@ -916,30 +853,14 @@ public class HarnessController {
         return "'" + value.replace("'", "'\\''") + "'";
     }
 
-    /** 依赖自愈命令片段：源码构建模式下，workspace 关键包缺失时自动重跑 pnpm install。
-     *  k 先探 require.resolve（毫秒级），只有缺失才修复（--offline 用本机 store，失败回落 npmmirror）。 */
-    private String depsSelfHeal() {
-        if (useRc6()) return ""; // 预构建包（全局 node_modules）不走源码仓库结构
-        String wd = getWorkdir();
-        // 关键 workspace 包清单：任一 require.resolve 失败即视为依赖缺失，自动 pnpm install
-        // 保底超时：offline 90s / 联网 180s，避免长卡拖崩启动
-        return "node -e \"['@deepseek-ai/dsh-app-boot','@deepseek-ai/dsh-workspace','@deepseek-ai/dsh-session','@deepseek-ai/dsh-base'].forEach(function(m){try{require.resolve(m)}catch(e){process.exit(1)}})\" 2>/dev/null || "
-                + "{ echo '[DSHA] 检测到 harness 依赖缺失，正在自动修复…'; "
-                + "(timeout 90 pnpm install --offline 2>/dev/null || timeout 180 pnpm install) >> /root/deps-selfheal.log 2>&1; }; ";
-    }
-
     /** WebUI 实际启动命令核心，始终显式监听 loopback。 */
     private String runCoreCommand() {
         int port = parsePort();
         String opts = " --host 127.0.0.1";
         if (port != 3080) opts += " --port " + port;
-        String wd = detectWorkdir();
-        return "if [ -d /root/" + wd + " ]; then cd /root/" + wd + "; " + depsSelfHeal()
-                + "exec node apps/cli/lib/bin.js web" + opts + " > ~/dsh-web.log 2>&1; "
-                + "else echo '[DSHA] 源码目录缺失，尝试全局 dsh'; "
-                + "if command -v dsh >/dev/null 2>&1 && test -f \"$(command -v dsh)\"; then "
+        return "if command -v dsh >/dev/null 2>&1 && test -f \"$(command -v dsh)\"; then "
                 + "exec dsh web" + opts + " > ~/dsh-web.log 2>&1; "
-                + "else echo '[DSHA] 全局 dsh 不可用（悬空链接或未安装），请到分步安装页重装 ⑤ deepseek-harness'; exit 1; fi; fi";
+                + "else echo '[DSHA] 固定版本 DSH 不可用，请到分步安装页重装 ⑤ deepseek-harness'; exit 1; fi";
     }
 
     private String stopWebCommand() {
@@ -1690,7 +1611,6 @@ public class HarnessController {
                     "PY";
             String r = proot.execAndRead(
                     "( dsh plugin --profile web remove " + esc + " 2>&1 || " +
-                    "node apps/cli/lib/bin.js plugin --profile web remove " + esc + " 2>&1 || " +
                     "echo '[DSHA] dsh remove 未生效，走 manifest 直改' ) ; " +
                     py + "; echo REMOVE_EXIT=$?");
             log.append(r);
@@ -1792,17 +1712,13 @@ public class HarnessController {
                 || out.contains("404") || out.contains("ENOTFOUND");
     }
 
-    /** 单次插件安装执行（源码目录优先，无则全局 dsh） */
+    /** 通过清单固定的全局 DSH 执行一次插件安装。 */
     private String runPluginInstall(String pkg) {
         try {
-            String wd = detectWorkdir();
             return proot.execAndRead(
-                    "if [ -d /root/" + wd + " ]; then cd /root/" + wd + "; " + depsSelfHeal() +
                     "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc; " +
-                    "( node apps/cli/lib/bin.js plugin --profile web add " + pkg + " 2>&1 || dsh plugin --profile web add " + pkg + " 2>&1 ); " +
-                    "else echo '[DSHA] 无源码目录，回退全局 dsh'; " +
-                    "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc; " +
-                    "dsh plugin --profile web add " + pkg + " 2>&1; fi | tail -15; echo INSTALL_EXIT=${PIPESTATUS[0]}");
+                    "dsh plugin --profile web add " + pkg + " 2>&1 " +
+                    "| tail -15; echo INSTALL_EXIT=${PIPESTATUS[0]}");
         } catch (Exception e) {
             return "安装失败: " + e.getMessage();
         }

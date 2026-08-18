@@ -77,6 +77,7 @@ tasks.register('verifyRuntimePolicy') {
             'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.151.tgz')
     doLast {
         def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
+        def runtimeManifest = file('src/main/java/com/deepseekharness/app/RuntimeManifest.java').text
         [
                 'curl -k',
                 '--host 0.0.0.0',
@@ -84,11 +85,19 @@ tasks.register('verifyRuntimePolicy') {
                 'export DEEPSEEK_API_KEY',
                 'writeEnvFile',
                 'ensureWatchdogFiles',
-                'TermuxBridge'
+                'TermuxBridge',
+                'useRc6',
+                'node apps/cli/lib/bin.js'
         ].each { forbidden ->
             if (controller.contains(forbidden)) {
                 throw new GradleException("Forbidden runtime pattern: ${forbidden}")
             }
+        }
+        if (!runtimeManifest.contains('public static final String DSH_VERSION = "0.1.0-rc.7";')) {
+            throw new GradleException('RuntimeManifest must pin DSH 0.1.0-rc.7')
+        }
+        if (runtimeManifest.contains('0.1.0-rc.6')) {
+            throw new GradleException('RuntimeManifest still references DSH 0.1.0-rc.6')
         }
         if (!controller.contains('--host 127.0.0.1')) {
             throw new GradleException('Web UI command must bind explicitly to 127.0.0.1')

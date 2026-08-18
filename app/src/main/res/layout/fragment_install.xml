@@ -137,7 +137,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:lineSpacingExtra="4dp"
-            android:text="安装流程（6 步，可单独安装/重装）：\n① Ubuntu rootfs 24.04.4（SHA-256 校验）\n② 基础工具：apt + curl/git/python3/make/xz\n③ Node.js 24.19.0（SHA-256 校验）\n④ Node 附加工具：pnpm/node-gyp\n⑤ deepseek-harness 0.1.0-rc.6\n⑥ 运行时目录准备与旧版敏感文件清理\n\n镜像只影响下载速度，所有镜像必须匹配清单摘要才会解压。\n全程约 5~15 分钟，请保持网络与屏幕常亮。"
+            android:text="安装流程（6 步，可单独安装/重装）：\n① Ubuntu rootfs 24.04.4（SHA-256 校验）\n② 基础工具：apt + curl/git/python3/make/xz\n③ Node.js 24.19.0（SHA-256 校验）\n④ Node 附加工具：pnpm/node-gyp\n⑤ deepseek-harness 0.1.0-rc.7\n⑥ 运行时目录准备与旧版敏感文件清理\n\n镜像只影响下载速度，所有镜像必须匹配清单摘要才会解压。\n全程约 5~15 分钟，请保持网络与屏幕常亮。"
             android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

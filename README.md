@@ -6,7 +6,7 @@
 
 - 原生 Android 配置、安装、启动与 WebView 界面。
 - App 私有目录中的 PRoot + Ubuntu 24.04.4 arm64。
-- Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.6。
+- Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
 - 内置 Agent RP 提交 `6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb`。
 - Android 前台服务监督唯一的 DSH Web 进程。
 

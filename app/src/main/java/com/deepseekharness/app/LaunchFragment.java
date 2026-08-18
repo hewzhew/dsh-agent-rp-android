@@ -213,7 +213,7 @@ public class LaunchFragment extends Fragment {
         final String url = "http://127.0.0.1:" + c.getPort() + "/";
         new Thread(() -> {
             boolean ok = false;
-            for (int i = 0; i < 180; i++) { // 最多约 6 分钟（首次 RC6 启动较慢）
+            for (int i = 0; i < 180; i++) { // 最多约 6 分钟（首次 DSH 启动较慢）
                 if (!c.isWebRunning() && !ok) {
                     // 服务进程都没了就别等了（除非刚启动拉起中），放宽到 80 秒后才判死
                     if (i > 40) break;

@@ -75,11 +75,6 @@ public class ProotBootstrap {
         return markerFile.exists() && new File(rootfsDir, "bin").exists();
     }
 
-    public boolean isHarnessInstalled(String workdir) {
-        return new File(rootfsDir, "root/" + workdir + "/lib/bin.js").exists()
-                || new File(rootfsDir, "root/" + workdir + "/apps/cli/lib/bin.js").exists();
-    }
-
     /** 定位 native 库：nativeLibraryDir 优先，找不到则扫描 lib 根目录下各 ABI 子目录 */
     private File findNativeLib(String name) {
         File direct = new File(nativeLibDir, name);

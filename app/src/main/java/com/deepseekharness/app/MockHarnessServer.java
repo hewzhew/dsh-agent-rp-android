@@ -53,7 +53,8 @@ final class MockHarnessServer {
                 "background:#161b22;border:1px solid #30363d;border-radius:16px}code{color:#a5d6ff}</style>" +
                 "<body><main class='shell'><span class='badge'>Mock runtime · loopback only</span>" +
                 "<h1>Agent RP Android</h1><p>原生壳、WebView 导航与 Android 前台服务已经连通。</p>" +
-                "<section class='card'><b>固定运行时</b><p>DSH <code>0.1.0-rc.6</code></p>" +
+                "<section class='card'><b>固定运行时</b><p>DSH <code>" +
+                RuntimeManifest.DSH_VERSION + "</code></p>" +
                 "<p>Agent RP <code>" + RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7) + "</code></p>" +
                 "<p>真实 PRoot 仅在 arm64 真机 flavor 中启用。</p></section></main></body></html>";
         byte[] body = html.getBytes(StandardCharsets.UTF_8);

@@ -11,7 +11,8 @@ public final class RuntimeManifest {
     public static final String NODE_SHA256 =
             "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc";
 
-    public static final String DSH_NPM_SPEC = "@deepseek-ai/dsh@0.1.0-rc.6";
+    public static final String DSH_VERSION = "0.1.0-rc.7";
+    public static final String DSH_NPM_SPEC = "@deepseek-ai/dsh@" + DSH_VERSION;
     public static final String AGENT_RP_COMMIT =
             "6447d067c9dbae5b2e52cafa3b37dba3f2dab1cb";
     public static final String AGENT_RP_ASSET =
