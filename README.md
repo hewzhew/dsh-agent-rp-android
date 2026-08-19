@@ -10,7 +10,7 @@
 - WebView 通过系统文件选择器读取用户明确选择的角色卡等文件。
 - App 私有目录中的 PRoot + Ubuntu 24.04.4 arm64。
 - Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
-- 内置 Agent RP `0.0.0-rc.154`，提交 `2a9cf63430891a55ca2c6b8fdb39ce85eb4ce341`。
+- 内置 Agent RP `0.0.0-rc.156`，提交 `a29e7b9e2ac2709f9ec836e761de61650c707ef4`。
 - Android 前台服务监督唯一的 DSH Web 进程。
 - 随 DSH 进程启停的版本化 loopback 原生能力发现端点，以及随 APK 固定的 DSH provider 与 Consumer。
 
