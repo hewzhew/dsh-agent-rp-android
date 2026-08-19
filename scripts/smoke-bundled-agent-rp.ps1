@@ -18,6 +18,7 @@ $BuildRoot = [System.IO.Path]::GetFullPath((Join-Path $AndroidRoot 'build'))
 $SmokeRoot = [System.IO.Path]::GetFullPath((Join-Path $BuildRoot 'bundled-agent-rp-smoke'))
 $BehaviorSmoke = Join-Path $PSScriptRoot 'verify-bundled-agent-rp.mjs'
 $ClientSmoke = Join-Path $PSScriptRoot 'verify-bundled-agent-rp-client.mjs'
+$RecoverySmoke = Join-Path $PSScriptRoot 'verify-bundled-agent-rp-recovery.mjs'
 $Node = (Get-Command node -ErrorAction Stop).Source
 
 if (-not (Test-Path -LiteralPath $RuntimeManifest -PathType Leaf)) {
@@ -28,6 +29,9 @@ if (-not (Test-Path -LiteralPath $BehaviorSmoke -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath $ClientSmoke -PathType Leaf)) {
     throw "Bundled Agent RP Web client smoke not found: $ClientSmoke"
+}
+if (-not (Test-Path -LiteralPath $RecoverySmoke -PathType Leaf)) {
+    throw "Bundled Agent RP recovery smoke not found: $RecoverySmoke"
 }
 if ((Split-Path -Parent $SmokeRoot) -ne $BuildRoot) {
     throw "Smoke directory escaped the Android build directory: $SmokeRoot"
@@ -62,6 +66,48 @@ function Stop-SmokeServer([System.Diagnostics.Process]$Process) {
         Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
         $Process.WaitForExit(3000) | Out-Null
     }
+}
+
+function Start-SmokeServer([string]$LogName) {
+    return Start-Process -FilePath $Node `
+        -ArgumentList (@($DshNodeArguments) + @($DshBin, '--profile', 'web',
+            '--host', '127.0.0.1', '--port', [string]$Port)) `
+        -WorkingDirectory $DshWorkingDirectory `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $Logs "$LogName.log") `
+        -RedirectStandardError (Join-Path $Logs "$LogName.error.log") `
+        -PassThru
+}
+
+function Wait-SmokeEndpoint([System.Diagnostics.Process]$Process, [string]$Label) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($Process.HasExited) {
+            throw "$Label exited with code $($Process.ExitCode)."
+        }
+        try {
+            $response = Invoke-WebRequest -UseBasicParsing -Uri $Endpoint -TimeoutSec 2
+            if ($response.StatusCode -eq 200 -and
+                    $response.Headers['Content-Type'] -like 'application/json*') {
+                $candidate = $response.Content | ConvertFrom-Json
+                if ($candidate.format -eq 0 -and $null -ne $candidate.entries) {
+                    return
+                }
+            }
+        } catch {
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "$Label did not become ready within 90 seconds: $Endpoint"
+}
+
+function Wait-SmokePortReleased {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not (Test-SmokePortInUse)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Smoke port $Port was not released after stopping the first DSH process."
 }
 
 function Test-ManifestVersion([string]$Path, [string]$ExpectedVersion) {
@@ -177,39 +223,8 @@ try {
         throw "Installed Agent RP identity mismatch: $($Installed.name)@$($Installed.version)"
     }
 
-    $Server = Start-Process -FilePath $Node `
-        -ArgumentList (@($DshNodeArguments) + @($DshBin, '--profile', 'web',
-            '--host', '127.0.0.1', '--port', [string]$Port)) `
-        -WorkingDirectory $DshWorkingDirectory `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $Logs 'server.log') `
-        -RedirectStandardError (Join-Path $Logs 'server.error.log') `
-        -PassThru
-
-    $Deadline = [DateTime]::UtcNow.AddSeconds(90)
-    $Response = $null
-    $Payload = $null
-    while ([DateTime]::UtcNow -lt $Deadline) {
-        if ($Server.HasExited) {
-            throw "Bundled Agent RP server exited with code $($Server.ExitCode)."
-        }
-        try {
-            $Response = Invoke-WebRequest -UseBasicParsing -Uri $Endpoint -TimeoutSec 2
-            if ($Response.StatusCode -eq 200 -and
-                    $Response.Headers['Content-Type'] -like 'application/json*') {
-                $Candidate = $Response.Content | ConvertFrom-Json
-                if ($Candidate.format -eq 0 -and $null -ne $Candidate.entries) {
-                    $Payload = $Candidate
-                    break
-                }
-            }
-        } catch {
-        }
-        Start-Sleep -Milliseconds 250
-    }
-    if ($null -eq $Payload) {
-        throw "Bundled Agent RP endpoint did not become ready within 90 seconds: $Endpoint"
-    }
+    $Server = Start-SmokeServer 'server'
+    Wait-SmokeEndpoint $Server 'Bundled Agent RP server'
 
     $WorkspacePath = Join-Path $SmokeRoot 'workspace'
     $BehaviorLog = Join-Path $Logs 'behavior.log'
@@ -244,27 +259,44 @@ try {
         throw 'Published DSH did not mount the Agent RP Web client from the APK bundle.'
     }
 
+    Stop-SmokeServer $Server
+    $Server = $null
+    Wait-SmokePortReleased
+    $RecoveryTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    $Server = Start-SmokeServer 'server-recovery'
+    Wait-SmokeEndpoint $Server 'Recovered Agent RP server'
+    $RecoveryLog = Join-Path $Logs 'recovery.log'
+    & $Node $RecoverySmoke --origin $Origin --session-id $Client.sessionId `
+        --character-id $Behavior.characterId --preset-id $Behavior.presetId `
+        --expected-greeting $Behavior.selectedGreeting *> $RecoveryLog
+    $RecoveryTimer.Stop()
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Bundled Agent RP recovery smoke failed after restarting DSH.'
+    }
+    $Recovery = Get-Content -Raw -LiteralPath $RecoveryLog | ConvertFrom-Json
+    if ($Recovery.format -ne 0 -or $Recovery.recovered -ne $true -or
+            $Recovery.sessionId -ne $Client.sessionId) {
+        throw 'Bundled Agent RP recovery smoke returned an invalid summary.'
+    }
+
     $Timer.Stop()
     Write-Host "Bundled Agent RP smoke passed: $ExpectedVersion"
     Write-Host "DSH runtime: $DshRuntimeLabel"
     Write-Host "Endpoint: $Endpoint"
     Write-Host "Web client DOM ready: $($BrowserTimer.ElapsedMilliseconds) ms"
+    Write-Host "DSH restart + persisted roleplay recovery: $($RecoveryTimer.ElapsedMilliseconds) ms"
     Write-Host "Profile install + cold start + Tavern migration launches: $($Timer.ElapsedMilliseconds) ms"
     Write-Host "Logs: $Logs"
 } catch {
     $Timer.Stop()
-    $ServerError = Join-Path $Logs 'server.error.log'
-    if (Test-Path -LiteralPath $ServerError) {
-        Write-Error ((Get-Content -LiteralPath $ServerError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
-    }
-    $BehaviorError = Join-Path $Logs 'behavior.log'
-    if (Test-Path -LiteralPath $BehaviorError) {
-        Write-Error ((Get-Content -LiteralPath $BehaviorError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
-    }
-    $ClientError = Join-Path $Logs 'client.log'
-    if (Test-Path -LiteralPath $ClientError) {
-        Write-Error ((Get-Content -LiteralPath $ClientError -Tail 80) -join [Environment]::NewLine) -ErrorAction Continue
-    }
+    @('server.error.log', 'server-recovery.error.log', 'behavior.log', 'client.log', 'recovery.log') |
+        ForEach-Object {
+            $errorLog = Join-Path $Logs $_
+            if (Test-Path -LiteralPath $errorLog) {
+                Write-Error ((Get-Content -LiteralPath $errorLog -Tail 80) -join [Environment]::NewLine) `
+                    -ErrorAction Continue
+            }
+        }
     throw
 } finally {
     Stop-SmokeServer $Server
