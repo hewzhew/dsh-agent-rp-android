@@ -54,7 +54,7 @@ Agent RP 日常开发使用独立的 `dev` 应用，直接连接电脑上的 DSH
 .\scripts\smoke-mock.ps1 -Serial emulator-5554
 ```
 
-脚本拒绝任何非模拟器设备，并验证前台服务、loopback HTTP 与 WebView 页面；截图写入忽略提交的 `build/dsha-mock-smoke.png`。
+脚本拒绝任何非模拟器设备，清除桌面端口映射后从设备内验证前台服务、loopback HTTP 与 WebView 页面，并在强制停止后重复一次冷启动；截图写入忽略提交的 `build/dsha-mock-smoke.png`。
 
 ## 限制
 

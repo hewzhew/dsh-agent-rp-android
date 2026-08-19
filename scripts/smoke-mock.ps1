@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Serial,
-    [int]$ForwardPort = 13080
+    [string]$Serial
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +29,39 @@ $packageName = 'com.dsh.agentrp.preview.mock'
 $activity = "$packageName/com.deepseekharness.app.MainActivity"
 $startAction = 'com.deepseekharness.app.action.START_MOCK_SMOKE'
 
+function Assert-NoDesktopPortMappings {
+    $reverse = @(@(& $adb -s $Serial reverse --list) |
+        Where-Object { $_ -is [string] -and $_.Trim().Length -gt 0 })
+    if ($LASTEXITCODE -ne 0) { throw 'Reading emulator reverse mappings failed.' }
+    $forward = @(@(& $adb -s $Serial forward --list) |
+        Where-Object { $_ -is [string] -and $_.Trim().Length -gt 0 })
+    if ($LASTEXITCODE -ne 0) { throw 'Reading emulator forward mappings failed.' }
+    if ($reverse.Count -ne 0 -or $forward.Count -ne 0) {
+        throw "Standalone smoke found desktop port mappings: reverse=$($reverse -join ',') forward=$($forward -join ',')"
+    }
+}
+
+function Start-And-ProbeDeviceLoopback([string]$Label) {
+    & $adb -s $Serial shell am force-stop $packageName
+    if ($LASTEXITCODE -ne 0) { throw "$Label force-stop failed." }
+    $launch = @(& $adb -s $Serial shell am start -W -a $startAction -n $activity)
+    if ($LASTEXITCODE -ne 0 -or $launch -notcontains 'Status: ok') {
+        throw "$Label Activity start failed: $($launch -join ' ')"
+    }
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $response = ''
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $response = @(& $adb -s $Serial shell `
+            "printf 'GET / HTTP/1.0\r\n\r\n' | toybox nc -w 2 127.0.0.1 3080" 2>$null) -join "`n"
+        if ($response -match 'HTTP/1\.1 200 OK' -and $response -match 'Mock runtime · loopback only') {
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "$Label device-local loopback response did not match the expected fixture."
+}
+
 $deviceLine = (& $adb devices -l | Where-Object { $_ -match "^$([regex]::Escape($Serial))\s+device\s" })
 if (-not $deviceLine -or $deviceLine -notmatch 'model:sdk_gphone') {
     throw "Device is not a ready Android emulator: $Serial"
@@ -43,25 +75,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Mock APK install failed.' }
     & $adb -s $Serial shell pm grant $packageName android.permission.POST_NOTIFICATIONS
     & $adb -s $Serial shell settings put secure immersive_mode_confirmations confirmed
-    & $adb -s $Serial shell am force-stop $packageName
-    & $adb -s $Serial shell am start -W -a $startAction -n $activity
-    if ($LASTEXITCODE -ne 0) { throw 'Starting the mock Activity failed.' }
+    & $adb -s $Serial reverse --remove-all
+    if ($LASTEXITCODE -ne 0) { throw 'Clearing emulator reverse mappings failed.' }
+    & $adb -s $Serial forward --remove-all
+    if ($LASTEXITCODE -ne 0) { throw 'Clearing emulator forward mappings failed.' }
+    Assert-NoDesktopPortMappings
 
-    & $adb -s $Serial forward "tcp:$ForwardPort" 'tcp:3080'
-    if ($LASTEXITCODE -ne 0) { throw 'Forwarding the mock HTTP port failed.' }
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    $response = $null
-    while ([DateTime]::UtcNow -lt $deadline) {
-        try {
-            $response = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$ForwardPort/" -TimeoutSec 2
-            if ($response.StatusCode -eq 200) { break }
-        } catch {
-            Start-Sleep -Milliseconds 250
-        }
-    }
-    if ($null -eq $response -or $response.StatusCode -ne 200 -or $response.Content -notmatch 'Mock runtime') {
-        throw 'Mock loopback response did not match the expected fixture.'
-    }
+    Start-And-ProbeDeviceLoopback 'Initial cold start'
+    Assert-NoDesktopPortMappings
+    Start-And-ProbeDeviceLoopback 'Cold restart after force-stop'
+    Assert-NoDesktopPortMappings
     # The Activity's readiness loop may have taken its first sample before
     # the private Service reached HTTP-ready; allow its next two-second tick
     # to open the WebView before capturing the visual artifact.
@@ -71,9 +94,9 @@ try {
     $localShot = Join-Path $repoRoot 'build\dsha-mock-smoke.png'
     & $adb -s $Serial shell screencap -p $remoteShot
     & $adb -s $Serial pull $remoteShot $localShot
-    Write-Host "Mock smoke passed. Screenshot: $localShot"
+    Write-Host "Standalone mock smoke passed after two cold starts with no desktop port mappings."
+    Write-Host "Screenshot: $localShot"
 } finally {
     & $adb -s $Serial shell am force-stop $packageName 2>$null | Out-Null
-    & $adb -s $Serial forward --remove "tcp:$ForwardPort" 2>$null | Out-Null
     Pop-Location
 }
