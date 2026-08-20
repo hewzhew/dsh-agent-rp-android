@@ -225,6 +225,28 @@ function Open-DevApp([string]$Adb, [string]$TargetSerial) {
     Write-Host "Agent RP Dev is open on $TargetSerial; its installed native shell was reused."
 }
 
+function Connect-WebViewDevTools([string]$Adb, [string]$TargetSerial, [int]$Port = 9223) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $pidText = (& $Adb -s $TargetSerial shell pidof $DevPackage 2>$null | Select-Object -First 1)
+        if (-not [string]::IsNullOrWhiteSpace($pidText)) {
+            $appPid = ($pidText.Trim() -split '\s+')[0]
+            $socketName = "webview_devtools_remote_$appPid"
+            $sockets = @(& $Adb -s $TargetSerial shell cat /proc/net/unix 2>$null)
+            if ($sockets -match "@$([regex]::Escape($socketName))(?:\s|$)") {
+                & $Adb -s $TargetSerial forward "tcp:$Port" "localabstract:$socketName" | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Forwarding WebView DevTools failed on $TargetSerial port $Port."
+                }
+                Write-Host "WebView DevTools is ready: http://127.0.0.1:$Port -> $TargetSerial/$socketName"
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "The Agent RP Dev WebView did not expose a DevTools socket within 15 seconds on $TargetSerial."
+}
+
 if (Test-DevPortInUse) {
     throw "Port $DevPort is already in use. Stop the existing development server before starting this one."
 }
@@ -288,6 +310,7 @@ try {
 
     if ($null -ne $Adb -and $null -ne $TargetSerial) {
         Open-DevApp $Adb $TargetSerial
+        Connect-WebViewDevTools $Adb $TargetSerial
     } elseif ($null -eq $Adb) {
         Write-Host 'adb was not found; the desktop browser remains usable.'
     }
