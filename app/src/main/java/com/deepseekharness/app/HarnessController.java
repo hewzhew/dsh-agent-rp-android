@@ -12,6 +12,8 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,8 @@ public class HarnessController {
     public static final int TASK_NODE = 2;
 
     private static final String PREFS = "deepseekharness";
+    private static final String PREF_STEP_CACHE_MASK = "step_cache_mask";
+    private static final String PREF_STEP_CACHE_SIGNATURE = "step_cache_signature";
     private static HarnessController instance;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final ExecutorService WEB_IO = Executors.newSingleThreadExecutor();
@@ -76,6 +80,8 @@ public class HarnessController {
     /** 步骤缓存时间戳，-1 表示无效需重算 */
     private volatile long stepCacheTs = -1;
     private final boolean[] stepCache = new boolean[7];
+    private volatile boolean stepCacheKnown = false;
+    private volatile long lastStepProbeDurationMs = 0;
 
     /** 使步骤缓存失效：安装结束/空闲时调用，让 UI 拿到最新状态 */
     private void invalidateStepCache() {
@@ -102,6 +108,7 @@ public class HarnessController {
         this.prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.secureConfig = new SecureConfigStore(ctx);
         this.proot = new ProotBootstrap(ctx);
+        restoreStepCache();
     }
 
     public void addStateListener(StateListener l) { stateListeners.add(l); }
@@ -382,6 +389,26 @@ public class HarnessController {
         }
     }
 
+    /** Returns whether the cached values came from a completed probe for this APK runtime. */
+    public boolean hasStepCache() {
+        return stepCacheKnown;
+    }
+
+    /** Returns the duration of the latest completed installation probe. */
+    public long getLastStepProbeDurationMs() {
+        return lastStepProbeDurationMs;
+    }
+
+    /** Clears installation facts after the owned rootfs is removed. */
+    public void clearStepCache() {
+        synchronized (stepCache) {
+            java.util.Arrays.fill(stepCache, false);
+            stepCacheTs = -1;
+            stepCacheKnown = false;
+        }
+        prefs.edit().remove(PREF_STEP_CACHE_MASK).remove(PREF_STEP_CACHE_SIGNATURE).apply();
+    }
+
     /**
      * 批量查询 6 个步骤是否完成（下标 1~6 对应 STEP_*；0 恒 false）。
      * 结果带缓存：busy 期间避免重复起 proot 检查（起一次 rootfs 子进程很慢）；
@@ -410,14 +437,16 @@ public class HarnessController {
                 return stepCache.clone();
             }
         }
-        // 重算：不持锁！proot 子进程很慢（1~3 秒），持锁会把主线程 peek 一起卡死
+        // 重算不持锁。安装状态均可从 App 私有 rootfs 直接读取，不需要为每一项启动 PRoot。
+        long probeStartedAt = android.os.SystemClock.elapsedRealtime();
         boolean r1 = proot.isInstalled();
         boolean r2 = toolsInstalled();
-        boolean r3 = new File(proot.getRootfsDir(), "usr/local/bin/node").exists()
-                && new File(proot.getRootfsDir(), "usr/local/bin/npm").exists();
+        boolean r3 = guestEntryExists("/usr/local/bin/node")
+                && guestEntryExists("/usr/local/bin/npm");
         boolean r4 = pnpmExtrasReady();
         boolean r5 = isHarnessCoreReady();
         boolean r6 = agentRpIntegrationReady();
+        boolean[] completed;
         synchronized (stepCache) {
             stepCache[STEP_ROOTFS] = r1;
             stepCache[STEP_TOOLS] = r2;
@@ -427,21 +456,63 @@ public class HarnessController {
             stepCache[STEP_RUNTIME] = r6;
             stepCache[0] = false;
             stepCacheTs = System.currentTimeMillis();
-            return stepCache.clone();
+            stepCacheKnown = true;
+            completed = stepCache.clone();
         }
+        lastStepProbeDurationMs = Math.max(0,
+                android.os.SystemClock.elapsedRealtime() - probeStartedAt);
+        persistStepCache(completed);
+        return completed;
     }
 
     /** 第 ⑤ 步完成判定：固定 DSH 与其 node-pty 原生模块均已就绪。 */
     private boolean isHarnessCoreReady() {
-        try {
-            String r = proot.execAndRead(
-                    "command -v dsh >/dev/null 2>&1 && " +
-                    "npm list -g " + RuntimeManifest.DSH_NPM_SPEC + " --depth=0 >/dev/null 2>&1 && " +
-                    "(find /usr/local/lib/node_modules -maxdepth 8 \\( -path '*/node-pty/build/Release/pty.node' -o -path '*/node-pty/prebuilds/linux-arm64/pty.node' \\) 2>/dev/null | head -1) || echo MISSING");
-            return r != null && !r.startsWith("ERROR") && !r.contains("MISSING") && !r.trim().isEmpty();
-        } catch (Exception e) {
-            return false;
+        return guestEntryExists("/usr/local/bin/dsh")
+                && RuntimeManifest.DSH_VERSION.equals(packageVersion(
+                "/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json"))
+                && (guestEntryExists("/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty/"
+                + "prebuilds/linux-arm64/pty.node")
+                || guestEntryExists("/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty/"
+                + "build/Release/pty.node"));
+    }
+
+    private String packageVersion(String guestManifestPath) {
+        org.json.JSONObject manifest = readJsonManifest(rootfsFileFromGuest(guestManifestPath));
+        return manifest == null ? "" : manifest.optString("version", "");
+    }
+
+    private boolean guestEntryExists(String guestPath) {
+        return Files.exists(rootfsFileFromGuest(guestPath).toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private String stepCacheSignature() {
+        return RuntimeManifest.DSH_VERSION + "|" + RuntimeManifest.AGENT_RP_PACKAGE_VERSION
+                + "|" + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION
+                + "|" + RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION;
+    }
+
+    private void restoreStepCache() {
+        if (!stepCacheSignature().equals(prefs.getString(PREF_STEP_CACHE_SIGNATURE, ""))) return;
+        int mask = prefs.getInt(PREF_STEP_CACHE_MASK, -1);
+        if (mask < 0) return;
+        synchronized (stepCache) {
+            for (int step = STEP_ROOTFS; step <= STEP_RUNTIME; step++) {
+                stepCache[step] = (mask & (1 << step)) != 0;
+            }
+            stepCache[0] = false;
+            // A restored value is useful immediately but intentionally stale so the background probe verifies it.
+            stepCacheTs = 0;
+            stepCacheKnown = true;
         }
+    }
+
+    private void persistStepCache(boolean[] values) {
+        int mask = 0;
+        for (int step = STEP_ROOTFS; step <= STEP_RUNTIME; step++) {
+            if (step < values.length && values[step]) mask |= 1 << step;
+        }
+        prefs.edit().putInt(PREF_STEP_CACHE_MASK, mask)
+                .putString(PREF_STEP_CACHE_SIGNATURE, stepCacheSignature()).apply();
     }
 
     /** 检查文件是否为有效的 xz 压缩包（魔数 FD 37 7A 58 5A） */
@@ -465,15 +536,9 @@ public class HarnessController {
 
     /** rootfs 内基础工具是否齐备 */
     private boolean toolsInstalled() {
-        try {
-            String out = proot.execAndRead(
-                    "command -v curl >/dev/null && command -v git >/dev/null && " +
-                    "command -v python3 >/dev/null && command -v make >/dev/null && " +
-                    "command -v gcc >/dev/null && command -v xz >/dev/null && echo TOOLS_OK || echo TOOLS_MISSING");
-            return out != null && out.contains("TOOLS_OK");
-        } catch (Throwable e) {
-            return false;
-        }
+        return guestEntryExists("/usr/bin/curl") && guestEntryExists("/usr/bin/git")
+                && guestEntryExists("/usr/bin/python3") && guestEntryExists("/usr/bin/make")
+                && guestEntryExists("/usr/bin/gcc") && guestEntryExists("/usr/bin/xz");
     }
 
     private void runInstallStep(int step) throws Exception {
@@ -522,13 +587,8 @@ public class HarnessController {
 
     /** ④ pnpm / node-gyp 是否就绪 */
     private boolean pnpmExtrasReady() {
-        try {
-            String r = proot.execAndRead(
-                    "command -v pnpm >/dev/null 2>&1 && command -v node-gyp >/dev/null 2>&1 && echo OK || echo NO");
-            return r != null && !r.startsWith("ERROR") && r.contains("OK");
-        } catch (Exception e) {
-            return false;
-        }
+        return guestEntryExists("/usr/local/bin/pnpm")
+                && guestEntryExists("/usr/local/bin/node-gyp");
     }
 
     /** ⑥ 准备 Agent RP 移动端集成及可审计运行时文件。 */
@@ -565,15 +625,11 @@ public class HarnessController {
 
     /** 运行时目录已准备，且旧版生成的明文凭据与后台监督脚本均不存在。 */
     private boolean runtimeReady() {
-        try {
-            String r = proot.execAndRead(
-                    "test -d /root/.codex/pets && test -d /root/.dsh/plugins && " +
-                    "test ! -e /root/dsh-watchdog.sh && test ! -e /root/dsh-cmd.txt && " +
-                    "test ! -e /root/" + getWorkdir() + "/.env && echo OK || echo NO");
-            return r != null && !r.startsWith("ERROR") && r.contains("OK");
-        } catch (Exception e) {
-            return false;
-        }
+        return rootfsFileFromGuest("/root/.codex/pets").isDirectory()
+                && rootfsFileFromGuest("/root/.dsh/plugins").isDirectory()
+                && !guestEntryExists("/root/dsh-watchdog.sh")
+                && !guestEntryExists("/root/dsh-cmd.txt")
+                && !guestEntryExists("/root/" + getWorkdir() + "/.env");
     }
 
     private void installRootfs() throws Exception {

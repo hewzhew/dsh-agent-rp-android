@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$JavaHome = ''
+    [string]$JavaHome = '',
+    [string]$Serial = '',
+    [string]$AppLocale = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,9 +48,16 @@ function Find-Jdk17([string]$Requested) {
 }
 
 $Adb = Find-Adb
-$ReadyDevices = @(& $Adb devices | Select-String "`tdevice$")
-if ($ReadyDevices.Count -ne 1) {
-    throw "Expected exactly one authorized Android device, found $($ReadyDevices.Count)."
+$ReadyDevices = @(& $Adb devices | ForEach-Object {
+    if ($_ -match '^([^\s]+)\s+device(?:\s|$)') { $Matches[1] }
+})
+if ([string]::IsNullOrWhiteSpace($Serial)) {
+    if ($ReadyDevices.Count -ne 1) {
+        throw "Expected exactly one authorized Android device or an explicit -Serial, found $($ReadyDevices.Count): $($ReadyDevices -join ', ')."
+    }
+    $Serial = $ReadyDevices[0]
+} elseif ($Serial -notin $ReadyDevices) {
+    throw "Requested Android device is not ready: $Serial. Ready devices: $($ReadyDevices -join ', ')."
 }
 
 $SelectedJavaHome = Find-Jdk17 $JavaHome
@@ -68,12 +77,19 @@ try {
 $Apk = Join-Path $AndroidRoot 'app\build\outputs\apk\dev\debug\app-dev-debug.apk'
 if (-not (Test-Path -LiteralPath $Apk -PathType Leaf)) { throw "Dev APK not found: $Apk" }
 
-& $Adb install -r $Apk
+& $Adb -s $Serial install -r $Apk
 if ($LASTEXITCODE -ne 0) { throw 'Installing the dev APK failed.' }
-& $Adb reverse "tcp:$DevPort" "tcp:$DevPort"
+& $Adb -s $Serial reverse "tcp:$DevPort" "tcp:$DevPort"
 if ($LASTEXITCODE -ne 0) { throw 'Registering USB reverse failed.' }
-& $Adb shell am start -n 'com.dsh.agentrp.preview.dev/com.deepseekharness.app.MainActivity'
+if (-not [string]::IsNullOrWhiteSpace($AppLocale)) {
+    & $Adb -s $Serial shell cmd locale set-app-locales `
+        'com.dsh.agentrp.preview.dev' `
+        --user 0 `
+        --locales $AppLocale
+    if ($LASTEXITCODE -ne 0) { throw "Setting the Dev app locale failed: $AppLocale" }
+}
+& $Adb -s $Serial shell am start -n 'com.dsh.agentrp.preview.dev/com.deepseekharness.app.MainActivity'
 if ($LASTEXITCODE -ne 0) { throw 'Launching Agent RP Dev failed.' }
 
-Write-Host 'Agent RP Dev was updated without uninstalling or clearing either app.'
+Write-Host "Agent RP Dev was updated on $Serial without uninstalling or clearing either app."
 Write-Host "It connects to the desktop development service on port $DevPort."

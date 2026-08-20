@@ -10,7 +10,7 @@
 - WebView 通过系统文件选择器读取用户明确选择的角色卡等文件。
 - App 私有目录中的 PRoot + Ubuntu 24.04.4 arm64。
 - Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
-- 内置 Agent RP `0.0.0-rc.156`，提交 `a29e7b9e2ac2709f9ec836e761de61650c707ef4`。
+- 内置 Agent RP `0.0.0-rc.160`，提交 `130d235759f1e104e3c2a72b866362472fdf092d`。
 - Android 前台服务监督唯一的 DSH Web 进程。
 - 随 DSH 进程启停的版本化 loopback 原生能力发现端点，以及随 APK 固定的 DSH provider 与 Consumer。
 
@@ -47,6 +47,14 @@ Agent RP 日常开发使用独立的 `dev` 应用，直接连接电脑上的 DSH
 .\scripts\start-agent-rp-dev.ps1
 .\scripts\install-agent-rp-dev.ps1
 ```
+
+连接真机与模拟器进行协同时，使用一个持续运行的模拟器入口即可：
+
+```powershell
+.\scripts\start-agent-rp-emulator-dev.ps1
+```
+
+该入口默认只选择项目专用的 `dsh_mobile` AVD；若它尚不存在且 Android 36 Google APIs x86_64 镜像已经安装，脚本会创建一次。Dev App 默认使用 `zh-CN`，可用 `-AppLocale en-US` 等语言标签覆盖。真机可以保持连接且不会被操作。首次运行会安装 Dev 壳，之后 Agent RP Web 源码通过 HMR 更新，不再重装 APK。仅在 Android 原生代码变化后传入 `-Reinstall`。也可以向两个基础脚本传入明确的 `-Serial emulator-5554`，避免多设备环境中的隐式选择。
 
 开发版的包名带 `.dev` 后缀，脚本只使用 `adb install -r` 和 USB reverse，不会卸载应用或清除真实版数据。该模式把目录选择固定为 DSH 的浏览器内流程，避免 USB reverse 被误判为电脑本地操作者。
 

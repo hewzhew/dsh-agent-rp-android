@@ -81,6 +81,7 @@ public class InstallFragment extends Fragment {
             statusText.setText("正在清除环境…");
             new Thread(() -> {
                 c.getProot().uninstall();
+                c.clearStepCache();
                 requireActivity().runOnUiThread(() -> {
                     installBtn.setEnabled(true);
                     uninstallBtn.setEnabled(true);
@@ -209,8 +210,16 @@ public class InstallFragment extends Fragment {
         uninstallBtn.setEnabled(!running);
         // 步骤状态：主线程先用缓存立即画（零耗时不卡），后台线程补算最新值再刷
         boolean[] cached = c.peekStepCache();
-        refreshSteps(cached);
-        refreshStatus(cached);
+        boolean cacheKnown = c.hasStepCache();
+        refreshSteps(cached, cacheKnown);
+        refreshStatus(cached, cacheKnown, true);
+        installBtn.setEnabled(!running && cacheKnown);
+        step1Btn.setEnabled(!running && cacheKnown);
+        step2Btn.setEnabled(!running && cacheKnown);
+        step3Btn.setEnabled(!running && cacheKnown);
+        step4Btn.setEnabled(!running && cacheKnown);
+        step5Btn.setEnabled(!running && cacheKnown);
+        step6Btn.setEnabled(!running && cacheKnown);
         if (stepCheckRunning.getAndSet(true)) return;
         new Thread(() -> {
             boolean[] done = c.stepDoneSnapshot();
@@ -221,8 +230,15 @@ public class InstallFragment extends Fragment {
             getActivity().runOnUiThread(() -> {
                 stepCheckRunning.set(false);
                 if (!isAdded()) return;
-                refreshSteps(done);
-                refreshStatus(done);
+                refreshSteps(done, true);
+                refreshStatus(done, true, false);
+                installBtn.setEnabled(!c.isBusy());
+                step1Btn.setEnabled(!c.isBusy());
+                step2Btn.setEnabled(!c.isBusy());
+                step3Btn.setEnabled(!c.isBusy());
+                step4Btn.setEnabled(!c.isBusy());
+                step5Btn.setEnabled(!c.isBusy());
+                step6Btn.setEnabled(!c.isBusy());
             });
         }).start();
         if (c.isAwaitingSourceChoice()) showSourceDialog();
@@ -254,30 +270,32 @@ public class InstallFragment extends Fragment {
     }
 
     /** 更新 6 个步骤的状态显示（复用批量查询结果，不再逐一查询） */
-    private void refreshSteps(boolean[] done) {
-        step1Btn.setText(stepLabel(done, HarnessController.STEP_ROOTFS));
-        step2Btn.setText(stepLabel(done, HarnessController.STEP_TOOLS));
-        step3Btn.setText(stepLabel(done, HarnessController.STEP_NODE));
-        step4Btn.setText(stepLabel(done, HarnessController.STEP_PNPM));
-        step5Btn.setText(stepLabel(done, HarnessController.STEP_HARNESS));
-        step6Btn.setText(stepLabel(done, HarnessController.STEP_RUNTIME));
+    private void refreshSteps(boolean[] done, boolean known) {
+        step1Btn.setText(stepLabel(done, HarnessController.STEP_ROOTFS, known));
+        step2Btn.setText(stepLabel(done, HarnessController.STEP_TOOLS, known));
+        step3Btn.setText(stepLabel(done, HarnessController.STEP_NODE, known));
+        step4Btn.setText(stepLabel(done, HarnessController.STEP_PNPM, known));
+        step5Btn.setText(stepLabel(done, HarnessController.STEP_HARNESS, known));
+        step6Btn.setText(stepLabel(done, HarnessController.STEP_RUNTIME, known));
         stepStatusText.setText(
-                "① Linux 环境（rootfs）   " + mark(done, HarnessController.STEP_ROOTFS) + "\n" +
-                "② 基础工具（apt）       " + mark(done, HarnessController.STEP_TOOLS) + "\n" +
-                "③ Node.js               " + mark(done, HarnessController.STEP_NODE) + "\n" +
-                "④ Node 附加(pnpm/node-gyp) " + mark(done, HarnessController.STEP_PNPM) + "\n" +
-                "⑤ DSH 核心              " + mark(done, HarnessController.STEP_HARNESS) + "\n" +
-                "⑥ Agent RP 移动端集成   " + mark(done, HarnessController.STEP_RUNTIME));
+                "① Linux 环境（rootfs）   " + mark(done, HarnessController.STEP_ROOTFS, known) + "\n" +
+                "② 基础工具（apt）       " + mark(done, HarnessController.STEP_TOOLS, known) + "\n" +
+                "③ Node.js               " + mark(done, HarnessController.STEP_NODE, known) + "\n" +
+                "④ Node 附加(pnpm/node-gyp) " + mark(done, HarnessController.STEP_PNPM, known) + "\n" +
+                "⑤ DSH 核心              " + mark(done, HarnessController.STEP_HARNESS, known) + "\n" +
+                "⑥ Agent RP 移动端集成   " + mark(done, HarnessController.STEP_RUNTIME, known));
     }
 
-    private String mark(boolean[] done, int step) {
+    private String mark(boolean[] done, int step, boolean known) {
         if (c.isBusy() && c.getCurrentStep() == step) return "⏳ 进行中";
+        if (!known) return "… 检查中";
         if (step >= 1 && step < done.length && done[step]) return "✅ 已就绪";
         return step == HarnessController.STEP_RUNTIME ? "⬜ 待迁移" : "⬜ 未安装";
     }
 
-    private String stepLabel(boolean[] done, int step) {
+    private String stepLabel(boolean[] done, int step, boolean known) {
         String name = HarnessController.stepName(step);
+        if (!known) return "正在检查 " + name;
         if (step == HarnessController.STEP_RUNTIME) {
             return step < done.length && done[step] ? "重新集成 " + name : "迁移 " + name;
         }
@@ -291,7 +309,12 @@ public class InstallFragment extends Fragment {
         return (s == null ? "" : s) + (p >= 0 ? " " + p + "%" : "");
     }
 
-    private void refreshStatus(boolean[] done) {
+    private void refreshStatus(boolean[] done, boolean known, boolean verifying) {
+        if (!known) {
+            statusText.setText("🔎 正在检查本机环境…\n\n确认完成前不会把未知状态误报成未安装。");
+            installBtn.setText("正在检查…");
+            return;
+        }
         int cnt = 0;
         for (int s = HarnessController.STEP_ROOTFS; s <= HarnessController.STEP_RUNTIME; s++) {
             if (s < done.length && done[s]) cnt++;
@@ -302,17 +325,25 @@ public class InstallFragment extends Fragment {
         }
         boolean integrationReady = HarnessController.STEP_RUNTIME < done.length
                 && done[HarnessController.STEP_RUNTIME];
+        String prefix = verifying ? "🔎 正在后台复核 · 上次确认状态如下\n\n" : "";
+        String timing = !verifying && c.getLastStepProbeDurationMs() > 0
+                ? "\n\n本次检查用时 " + c.getLastStepProbeDurationMs() + " ms。" : "";
         if (coreReady && integrationReady) {
-            statusText.setText("✅ DSH 核心与 Agent RP 移动端集成均已就绪\n\n可到「启动」页进入 Agent RP。");
+            statusText.setText(prefix + "✅ DSH 核心与 Agent RP 移动端集成均已就绪"
+                    + "\n\n可到「启动」页进入 Agent RP。" + timing);
             installBtn.setText("重新安装（补装缺失步骤）");
         } else if (coreReady) {
-            statusText.setText("✅ DSH 核心运行时已安装\n\n⬜ Agent RP 移动端集成待迁移；无需重装 DSH。");
+            statusText.setText(prefix + "✅ DSH 核心运行时已安装"
+                    + "\n\n⬜ Agent RP 移动端集成待迁移；无需重装 DSH。" + timing);
             installBtn.setText("迁移 Agent RP 移动端集成");
         } else if (cnt > 0) {
-            statusText.setText("🔄 核心安装尚未完成（当前 " + cnt + "/6 项就绪），可一键补装。");
+            statusText.setText(prefix + "🔄 核心安装尚未完成（当前 " + cnt
+                    + "/6 项就绪），可一键补装。" + timing);
             installBtn.setText("一键安装剩余步骤");
         } else {
-            statusText.setText("📦 尚未安装\n\n点击下方按钮：\n一键安装 = 按顺序补装 6 个步骤\n也可单独安装某一步\n（约需 5~15 分钟，请保持网络畅通）");
+            statusText.setText(prefix + "📦 已完成检查：尚未安装"
+                    + "\n\n点击下方按钮：\n一键安装 = 按顺序补装 6 个步骤"
+                    + "\n也可单独安装某一步\n（约需 5~15 分钟，请保持网络畅通）" + timing);
             installBtn.setText("一键安装");
         }
     }
