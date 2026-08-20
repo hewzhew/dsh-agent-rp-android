@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
-import { basename, resolve } from 'node:path'
+import { basename, extname, resolve } from 'node:path'
 
 function argument(name, fallback) {
   const index = process.argv.indexOf(name)
@@ -9,9 +9,20 @@ function argument(name, fallback) {
   return value
 }
 
+function optionalArgument(name) {
+  const index = process.argv.indexOf(name)
+  if (index < 0) return undefined
+  const value = process.argv[index + 1]
+  if (value === undefined || value.startsWith('--')) throw new Error(`Missing ${name}`)
+  return value
+}
+
 const origin = new URL(argument('--origin', 'http://127.0.0.1:3092/'))
 const devToolsPort = Number(argument('--port', '9223'))
-const presetPath = resolve(argument('--preset'))
+const presetArgument = optionalArgument('--preset')
+const cardArgument = optionalArgument('--card')
+const presetPath = presetArgument === undefined ? undefined : resolve(presetArgument)
+const cardPath = cardArgument === undefined ? undefined : resolve(cardArgument)
 const workspacePath = resolve(argument('--workspace'))
 const scriptIndexValue = argument('--script-index', '')
 const scriptIndex = scriptIndexValue === '' ? undefined : Number(scriptIndexValue)
@@ -19,6 +30,7 @@ const runCount = Number(argument('--runs', '2'))
 const observationWindowMs = Number(argument('--observation-ms', '500'))
 const summaryOnly = process.argv.includes('--summary')
 const skipEntryInitializer = process.argv.includes('--skip-entry-initializer')
+const allowPendingPermissions = process.argv.includes('--allow-pending-permissions')
 if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.pathname !== '/') {
   throw new Error(`Live preset origin must be an HTTP 127.0.0.1 root: ${origin.href}`)
 }
@@ -31,6 +43,12 @@ if (scriptIndex !== undefined && (!Number.isInteger(scriptIndex) || scriptIndex 
 if (skipEntryInitializer && scriptIndex === undefined) {
   throw new Error('--skip-entry-initializer requires --script-index')
 }
+if (scriptIndex !== undefined && presetPath === undefined) {
+  throw new Error('--script-index requires --preset')
+}
+if (presetPath === undefined && cardPath === undefined) {
+  throw new Error('Pass --card, --preset, or both')
+}
 if (!Number.isInteger(runCount) || runCount < 1 || runCount > 10) {
   throw new Error(`Invalid run count: ${runCount}`)
 }
@@ -38,9 +56,9 @@ if (!Number.isFinite(observationWindowMs) || observationWindowMs < 0 || observat
   throw new Error(`Invalid observation window: ${observationWindowMs}`)
 }
 
-const preset = JSON.parse(await readFile(presetPath, 'utf8'))
+const preset = presetPath === undefined ? undefined : JSON.parse(await readFile(presetPath, 'utf8'))
 await mkdir(workspacePath, { recursive: true })
-const presetScripts = preset.extensions?.tavern_helper?.scripts ?? []
+const presetScripts = preset?.extensions?.tavern_helper?.scripts ?? []
 if (scriptIndex !== undefined) {
   assert.ok(scriptIndex < presetScripts.length, `The preset has no Tavern Helper script ${scriptIndex}`)
   preset.extensions.tavern_helper.scripts = presetScripts.map((script, index) => {
@@ -57,9 +75,6 @@ if (scriptIndex !== undefined) {
     }
   })
 }
-const expectedScripts = (preset.extensions?.tavern_helper?.scripts ?? [])
-  .filter(script => script?.type === 'script' && script.enabled !== false).length
-assert.ok(expectedScripts > 0, 'The preset has no enabled Tavern Helper scripts')
 
 function delay(milliseconds) {
   return new Promise(resolveDelay => setTimeout(resolveDelay, milliseconds))
@@ -75,6 +90,8 @@ async function requestJson(path, options = {}) {
   if ('json' in options) {
     headers['content-type'] = 'application/json'
     body = JSON.stringify(options.json)
+  } else if ('body' in options) {
+    body = options.body
   }
   const response = await fetch(new URL(path, origin), {
     method: options.method ?? 'GET',
@@ -105,7 +122,7 @@ async function rpc(method, payload) {
   return envelope.result.value
 }
 
-const card = {
+const syntheticCard = {
   spec: 'chara_card_v2',
   spec_version: '2.0',
   data: {
@@ -125,19 +142,52 @@ const card = {
     extensions: {},
   },
 }
-const importedCharacter = await requestJson('/api/agent-rp/characters/import?filename=android-tavern-runtime-probe.json', {
-  method: 'POST',
-  json: card,
-})
+let importedCharacter
+if (cardPath === undefined) {
+  importedCharacter = await requestJson(
+    '/api/agent-rp/characters/import?filename=android-tavern-runtime-probe.json',
+    { method: 'POST', json: syntheticCard },
+  )
+} else {
+  const extension = extname(cardPath).toLocaleLowerCase()
+  const contentType = extension === '.png' ? 'image/png'
+    : extension === '.charx' ? 'application/zip' : extension === '.json' ? 'application/json' : undefined
+  if (contentType === undefined) throw new Error(`Unsupported Character Card extension: ${extension}`)
+  importedCharacter = await requestJson(
+    `/api/agent-rp/characters/import?filename=${encodeURIComponent(basename(cardPath))}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': contentType },
+      body: await readFile(cardPath),
+    },
+  )
+}
 assert.match(importedCharacter.entry?.id ?? '', /^card-[a-f0-9]{32}$/u)
 const characterId = importedCharacter.entry.id
 
-const importedPreset = await requestJson(
-  `/api/agent-rp/presets?filename=${encodeURIComponent(basename(presetPath))}`,
-  { method: 'POST', json: preset },
-)
-assert.match(importedPreset.entry?.id ?? '', /^[a-z0-9-]{8,80}$/u)
-const presetId = importedPreset.entry.id
+let presetId
+if (presetPath !== undefined) {
+  const importedPreset = await requestJson(
+    `/api/agent-rp/presets?filename=${encodeURIComponent(basename(presetPath))}`,
+    { method: 'POST', json: preset },
+  )
+  assert.match(importedPreset.entry?.id ?? '', /^[a-z0-9-]{8,80}$/u)
+  presetId = importedPreset.entry.id
+}
+
+const preflight = await requestJson('/api/agent-rp/tavern-preflight', {
+  method: 'POST',
+  json: {
+    format: 0,
+    characterId,
+    ...(presetId === undefined ? {} : { presetId }),
+    scriptApprovals: [],
+  },
+})
+assert.equal(preflight.failed, 0, 'Tavern preflight has resolution failures')
+assert.equal(preflight.permissionRequired, 0, 'Tavern preflight requires resource approval')
+const expectedScripts = preflight.scripts
+assert.ok(expectedScripts > 0, 'The selected card and preset have no enabled Tavern Helper scripts')
 
 const workspace = await rpc('workspace.create', { path: workspacePath })
 assert.match(workspace.workspace?.workspaceId ?? '', /\S/u)
@@ -153,7 +203,7 @@ async function createRoleplaySession() {
       kind: 'character',
       characterId,
       greetingIndex: 0,
-      presetId,
+      ...(presetId === undefined ? {} : { presetId }),
     },
   })
   assert.match(launched.sessionId ?? '', /\S/u)
@@ -282,7 +332,17 @@ try {
   await client.send('Network.enable')
   await client.send('Page.enable')
   await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-    globalThis.__DSH_LIVE_TAVERN_PERF__ = { longTasks: [] }
+    globalThis.__DSH_LIVE_TAVERN_PERF__ = { longTasks: [], tavernMessages: [] }
+    addEventListener('message', event => {
+      const message = event.data
+      if (message?.source !== 'dsh-agent-rp-tavern-script') return
+      if (message.action !== 'runtime-error' && message.action !== 'ready') return
+      globalThis.__DSH_LIVE_TAVERN_PERF__.tavernMessages.push({
+        action: message.action,
+        scriptId: String(message.scriptId ?? ''),
+        value: String(message.value ?? '').slice(0, 16_000),
+      })
+    })
     try {
       new PerformanceObserver(list => {
         globalThis.__DSH_LIVE_TAVERN_PERF__.longTasks.push(
@@ -384,7 +444,8 @@ try {
       const ready = Number(root.getAttribute('data-agent-rp-tavern-ready'))
       const failed = Number(root.getAttribute('data-agent-rp-tavern-failed'))
       const permissions = Number(root.getAttribute('data-agent-rp-tavern-startup-permissions'))
-      return ready + failed === ${expectedScripts} && permissions === 0
+      return ready + failed === ${expectedScripts}
+        && (${JSON.stringify(allowPendingPermissions)} || permissions === 0)
     })()`, `${label} Tavern runtime settling`, 60_000)
     const settled = await evaluate(client, `performance.now() - ${JSON.stringify(opened.endedAt)}`)
     const observationStartedAt = performance.now()
@@ -414,6 +475,7 @@ try {
           longTasks: (globalThis.__DSH_LIVE_TAVERN_PERF__?.longTasks ?? [])
             .filter(entry => entry.startTime >= ${JSON.stringify(opened.startedAt)}),
         },
+        runtimeMessages: globalThis.__DSH_LIVE_TAVERN_PERF__?.tavernMessages ?? [],
         compatibility: globalThis.__dshAgentRpCompatibilitySnapshot?.(),
       }
     })()`)
@@ -436,16 +498,25 @@ try {
     currentOperation = `${label} complete`
     activeRun = undefined
     const runSignals = signals.slice(signalStart)
+    const failureDetails = JSON.stringify({
+      phases: state.phases,
+      runtimeMessages: state.runtimeMessages,
+      compatibility: state.compatibility,
+      signals: runSignals,
+    })
     assert.equal(Number(state.dataset.agentRpTavernTotal), expectedScripts)
-    assert.equal(Number(state.dataset.agentRpTavernReady), expectedScripts)
-    assert.equal(Number(state.dataset.agentRpTavernFailed), 0)
-    assert.equal(Number(state.dataset.agentRpTavernStartupPermissions), 0)
+    assert.equal(Number(state.dataset.agentRpTavernFailed), 0, failureDetails)
+    assert.equal(Number(state.dataset.agentRpTavernReady), expectedScripts, failureDetails)
+    if (!allowPendingPermissions) assert.equal(Number(state.dataset.agentRpTavernStartupPermissions), 0)
     assert.ok(state.phases.every(frame => frame.phase === 'ready'))
     assert.equal(state.panelButton, true)
     assert.equal(panel.open, true)
     assert.ok(panel.frameCount > 0)
     assert.deepEqual(state.compatibility?.issues ?? [], [])
-    assert.deepEqual(runSignals.filter(signal => signal.kind !== 'external-request'), [])
+    const unexpectedSignals = runSignals.filter(signal => signal.kind !== 'external-request'
+      && (!allowPendingPermissions || signal.kind !== 'log'
+        || !/Refused to connect|Fetch API cannot load/u.test(signal.text ?? '')))
+    assert.deepEqual(unexpectedSignals, [])
     assert.deepEqual(runSignals.filter(signal => signal.kind === 'external-request'), [])
     return { label, sessionId, wallMs, ...state, panel, signals: runSignals }
   }
@@ -455,23 +526,23 @@ try {
     runs.push(await measure(sessionId, index === 0 ? 'cold-runtime' : 'warm-runtime'))
   }
   const planProfiles = []
-  for (const script of preset.extensions.tavern_helper.scripts
-    .filter(candidate => candidate?.type === 'script' && candidate.enabled !== false)) {
+  for (const script of preflight.entries) {
     const value = await requestJson('/api/agent-rp/tavern-execution', {
       method: 'POST',
       json: {
         format: 0,
         characterId,
-        presetId,
-        scope: 'preset',
-        scriptId: script.id,
+        ...(presetId === undefined ? {} : { presetId }),
+        scope: script.scope,
+        scriptId: script.scriptId,
         approvedOrigins: [],
       },
     })
     const execution = value.execution
     planProfiles.push({
-      scriptId: script.id,
-      scriptName: script.name,
+      scope: script.scope,
+      scriptId: script.scriptId,
+      scriptName: script.scriptName,
       mode: execution.mode,
       sourceBytes: Buffer.byteLength(execution.source),
       inlineDependencyBytes: (execution.inlineDependencies ?? [])
@@ -486,8 +557,8 @@ try {
     .find(entry => entry.name.includes('/plugins/@dsh-external/dsh-agent-rp/client.js'))?.encodedBodySize`)
   const report = {
     format: 0,
-    preset: basename(presetPath),
-    presetId,
+    card: cardPath === undefined ? 'synthetic' : basename(cardPath),
+    ...(presetPath === undefined ? {} : { preset: basename(presetPath), presetId }),
     scriptIndex,
     skipEntryInitializer,
     expectedScripts,
@@ -497,7 +568,8 @@ try {
   }
   const output = summaryOnly ? {
     format: report.format,
-    preset: report.preset,
+    card: report.card,
+    ...(report.preset === undefined ? {} : { preset: report.preset }),
     scriptIndex: report.scriptIndex,
     expectedScripts: report.expectedScripts,
     clientBundleBytes: report.clientBundleBytes,
@@ -513,6 +585,7 @@ try {
       longTasks: run.performance.longTasks.length,
       ready: Number(run.dataset.agentRpTavernReady),
       failed: Number(run.dataset.agentRpTavernFailed),
+      pendingPermissions: Number(run.dataset.agentRpTavernStartupPermissions),
       issues: run.compatibility?.issues ?? [],
       signals: run.signals,
     })),
