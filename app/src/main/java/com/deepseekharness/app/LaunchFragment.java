@@ -44,6 +44,11 @@ public class LaunchFragment extends Fragment {
     private boolean backDispatchPending = false;
     private volatile boolean polling = false;
     private boolean previewBusy = false;
+    private boolean webAppReady = false;
+    private boolean sharedAssetOffered = false;
+    private Uri pendingSharedUri;
+    private String pendingSharedName;
+    private String pendingSharedMediaType;
     private ValueCallback<Uri[]> pendingFileChooser;
     private final java.util.concurrent.atomic.AtomicLong pollGeneration =
             new java.util.concurrent.atomic.AtomicLong();
@@ -152,6 +157,21 @@ public class LaunchFragment extends Fragment {
                                              ValueCallback<Uri[]> filePathCallback,
                                              FileChooserParams fileChooserParams) {
                 cancelPendingFileChooser();
+                if (pendingSharedUri != null) {
+                    if (SharedAssetPolicy.matchesFileInput(
+                            pendingSharedName, pendingSharedMediaType,
+                            fileChooserParams.getAcceptTypes())) {
+                        Uri selected = pendingSharedUri;
+                        clearPendingSharedAsset();
+                        filePathCallback.onReceiveValue(new Uri[]{selected});
+                    } else {
+                        filePathCallback.onReceiveValue(null);
+                        Toast.makeText(requireContext(),
+                                "这个入口不接收该文件，请选择匹配的角色、预设或世界书导入入口",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    return true;
+                }
                 pendingFileChooser = filePathCallback;
                 try {
                     Intent intent = fileChooserParams.createIntent();
@@ -233,6 +253,9 @@ public class LaunchFragment extends Fragment {
         boolean mockSmoke = BuildConfig.MOCK_RUNTIME
                 && MainActivity.ACTION_START_MOCK_SMOKE.equals(requireActivity().getIntent().getAction());
 
+        getParentFragmentManager().setFragmentResultListener(
+                MainActivity.NATIVE_SHARE_RESULT, getViewLifecycleOwner(),
+                (requestKey, result) -> receiveSharedAsset(result));
         initPreview();
 
         c.addStateListener(stateListener);
@@ -448,7 +471,9 @@ public class LaunchFragment extends Fragment {
                 if (generation != webReadinessGeneration.get() || webView != current || !isAdded()) return;
                 WebAppReadiness.Phase phase = WebAppReadiness.parse(result);
                 if (phase == WebAppReadiness.Phase.AGENT_RP_READY) {
+                    webAppReady = true;
                     statusText.setText(WebAppReadiness.describe(phase));
+                    offerPendingSharedAsset(current);
                     enterFullscreen();
                     return;
                 }
@@ -473,6 +498,47 @@ public class LaunchFragment extends Fragment {
 
     private void cancelWebAppReadiness() {
         webReadinessGeneration.incrementAndGet();
+        webAppReady = false;
+    }
+
+    private void receiveSharedAsset(Bundle result) {
+        Uri uri = result.getParcelable(MainActivity.NATIVE_SHARE_URI);
+        String name = result.getString(MainActivity.NATIVE_SHARE_NAME, "shared-roleplay-asset");
+        String mediaType = result.getString(MainActivity.NATIVE_SHARE_MEDIA_TYPE, "");
+        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())
+                || !SharedAssetPolicy.supports(name, mediaType)) return;
+        pendingSharedUri = uri;
+        pendingSharedName = name;
+        pendingSharedMediaType = mediaType;
+        sharedAssetOffered = false;
+        if (webAppReady && webView != null) offerPendingSharedAsset(webView);
+    }
+
+    private void offerPendingSharedAsset(WebView current) {
+        if (pendingSharedUri == null || sharedAssetOffered || !webAppReady || webView != current) return;
+        sharedAssetOffered = true;
+        current.evaluateJavascript(WebShareBridge.dispatchScript(
+                pendingSharedName == null ? "shared-roleplay-asset" : pendingSharedName,
+                pendingSharedMediaType == null ? "" : pendingSharedMediaType), result -> {
+            if (!isAdded() || pendingSharedUri == null) return;
+            if (WebShareBridge.wasHandled(result)) {
+                Toast.makeText(requireContext(),
+                        "已接收“" + pendingSharedName + "”，请选择对应的导入入口",
+                        Toast.LENGTH_LONG).show();
+            } else {
+                sharedAssetOffered = false;
+                Toast.makeText(requireContext(),
+                        "已接收文件，但当前 Agent RP 尚未提供分享入口",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void clearPendingSharedAsset() {
+        pendingSharedUri = null;
+        pendingSharedName = null;
+        pendingSharedMediaType = null;
+        sharedAssetOffered = false;
     }
 
     private void enterFullscreen() {

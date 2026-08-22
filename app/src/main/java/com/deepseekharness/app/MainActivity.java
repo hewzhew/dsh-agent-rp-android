@@ -4,8 +4,11 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -16,10 +19,16 @@ import androidx.fragment.app.Fragment;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
+import java.util.Objects;
+
 public class MainActivity extends AppCompatActivity {
 
     static final String ACTION_START_MOCK_SMOKE =
             "com.deepseekharness.app.action.START_MOCK_SMOKE";
+    static final String NATIVE_SHARE_RESULT = "dsha.native-share";
+    static final String NATIVE_SHARE_URI = "uri";
+    static final String NATIVE_SHARE_NAME = "name";
+    static final String NATIVE_SHARE_MEDIA_TYPE = "mediaType";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -106,6 +115,52 @@ public class MainActivity extends AppCompatActivity {
             switchFragment(f);
             return true;
         });
+        dispatchIncomingShare(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        dispatchIncomingShare(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void dispatchIncomingShare(Intent intent) {
+        String action = intent == null ? null : intent.getAction();
+        Uri uri = Intent.ACTION_SEND.equals(action)
+                ? intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                : Intent.ACTION_VIEW.equals(action) ? intent.getData() : null;
+        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) return;
+        String name = sharedDisplayName(uri);
+        String mediaType = intent.getType();
+        if (mediaType == null || mediaType.isEmpty()) mediaType = getContentResolver().getType(uri);
+        if (!SharedAssetPolicy.supports(name, mediaType)) return;
+        Bundle result = new Bundle();
+        result.putParcelable(NATIVE_SHARE_URI, uri);
+        result.putString(NATIVE_SHARE_NAME, name);
+        result.putString(NATIVE_SHARE_MEDIA_TYPE, mediaType == null ? "" : mediaType);
+        getSupportFragmentManager().setFragmentResult(NATIVE_SHARE_RESULT, result);
+        BottomNavigationView nav = findViewById(R.id.bottom_nav);
+        if (nav != null && nav.getSelectedItemId() != R.id.nav_launch) {
+            nav.setSelectedItemId(R.id.nav_launch);
+        }
+    }
+
+    private String sharedDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) {
+                    String value = cursor.getString(column);
+                    if (value != null && !value.trim().isEmpty()) return value.trim();
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // A provider may omit metadata while still granting readable content.
+        }
+        return Objects.requireNonNullElse(uri.getLastPathSegment(), "shared-roleplay-asset");
     }
 
     private void switchFragment(Fragment f) {
