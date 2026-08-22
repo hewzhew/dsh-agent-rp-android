@@ -9,10 +9,10 @@
 - 原生 Android 配置、安装、启动与 WebView 界面。
 - WebView 通过系统文件选择器读取用户明确选择的角色卡等文件。
 - App 私有目录中的 PRoot + Ubuntu 24.04.4 arm64。
-- Node.js 24.19.0、DeepSeek Harness 0.1.0-rc.7。
-- 内置 Agent RP `0.0.0-rc.160`，提交 `130d235759f1e104e3c2a72b866362472fdf092d`。
+- Node.js 24.19.0、pnpm 11.19.0、DeepSeek Harness 0.1.1-rc.2。
+- 内置 Agent RP `0.0.0-rc.197`，提交 `871cae5440aee00339f329f94c2e87b6be44e255`。
 - Android 前台服务监督唯一的 DSH Web 进程。
-- 随 DSH 进程启停的版本化 loopback 原生能力发现端点，以及随 APK 固定的 DSH provider 与 Consumer。
+- 随 DSH 进程启停的版本化 loopback 原生能力发现端点，以及随 APK 固定的 DSH provider。
 
 不包含 Termux、Shizuku、设备 Shell、局域网代理、外部文件提供器、明文备份或 rootfs 看门狗。
 

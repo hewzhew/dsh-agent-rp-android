@@ -147,15 +147,6 @@ async function waitForExpression(cdp, sessionId, expression, label) {
       pending: globalThis.__DSH_MODULES__.pendingArrival?.has('@dsh-external/dsh-agent-rp'),
     },
     agentStyle: document.querySelector('style[data-agent-rp-responsive]') !== null,
-    agentEntry: (() => {
-      const ctx = globalThis.__DSH_SMOKE_CONTEXT__
-      const entry = ctx?.loader?.entries?.().find(candidate => candidate.options?.name === '@dsh-external/dsh-agent-rp')
-      return entry === undefined ? undefined : {
-        state: entry.fiber?.state,
-        inject: Object.keys(entry.fiber?.inject ?? {}),
-        missing: Object.keys(entry.fiber?.inject ?? {}).filter(key => ctx.get(key) === undefined),
-      }
-    })(),
   })`)
   throw new Error(`Published Web client did not render ${label}: ${diagnostic}; signals=${JSON.stringify(runtimeSignals)}; network=${JSON.stringify(networkSignals)}`)
 }
@@ -250,26 +241,6 @@ try {
   await cdp.send('Page.enable', {}, sessionId)
   await cdp.send('Log.enable', {}, sessionId)
   await cdp.send('Network.enable', {}, sessionId)
-  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-    Object.defineProperty(globalThis, '__DSH_MODULES__', {
-      configurable: true,
-      set(value) {
-        Object.defineProperty(globalThis, '__DSH_MODULES__', {
-          configurable: true, enumerable: true, value, writable: true,
-        })
-        const RegistryService = value?.seed?.get('@deepseek-ai/cordis')?.RegistryService
-        const prototype = RegistryService?.prototype
-        if (prototype === undefined || prototype.__dshSmokeWrapped === true
-          || typeof prototype.plugin !== 'function') return
-        const plugin = prototype.plugin
-        Object.defineProperty(prototype, '__dshSmokeWrapped', { value: true })
-        prototype.plugin = function (...args) {
-          globalThis.__DSH_SMOKE_CONTEXT__ ??= this.ctx
-          return plugin.apply(this, args)
-        }
-      },
-    })
-  ` }, sessionId)
   const loaded = cdp.waitFor('Page.loadEventFired', sessionId, 15_000)
   await cdp.send('Page.navigate', { url: origin.href }, sessionId)
   await loaded
@@ -377,12 +348,6 @@ try {
     button?.click()
     return button !== undefined
   })()`), true)
-  await waitForExpression(cdp, sessionId, `(() => {
-    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
-    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
-    return sessions?.list?.getSnapshot?.().current === ${JSON.stringify(sourceSessionId)}
-  })()`, 'the native New Session action selecting the retained blank Session')
-
   await evaluate(
     cdp,
     sessionId,
@@ -414,73 +379,84 @@ try {
     'Agent RP access enabled for the current Workspace',
   )
   await waitForExpression(cdp, sessionId, `(() => {
-    const button = document.querySelector('[data-agent-rp-action="open-character-library"]')
+    const button = document.querySelector('[data-agent-rp-action="open-launch-composer"]')
     return button instanceof HTMLButtonElement && !button.disabled
       && button.getAttribute('data-agent-rp-source-session') === ${JSON.stringify(sourceSessionId)}
-  })()`, 'the character chooser enabled for the blank Session')
+  })()`, 'the launch composer enabled for the blank Session')
   await evaluate(
     cdp,
     sessionId,
-    "document.querySelector('[data-agent-rp-action=\"open-character-library\"]')?.click()",
+    "document.querySelector('[data-agent-rp-action=\"open-launch-composer\"]')?.click()",
   )
-  await waitForExpression(cdp, sessionId, `document
-    .querySelector('[data-agent-rp-character-launcher]')
-    ?.getAttribute('data-agent-rp-selected-character-id') === ${JSON.stringify(characterId)}`,
-  'the imported character selected in the launcher')
-  assert.equal(await evaluate(cdp, sessionId, `(() => {
-    const launcher = document.querySelector('[data-agent-rp-character-launcher]')
-    const button = [...(launcher?.querySelectorAll('button') ?? [])]
-      .find(candidate => candidate.textContent?.includes('备选开场 1'))
-    button?.click()
-    return button !== undefined
-  })()`), true)
+  await waitForExpression(cdp, sessionId,
+    "document.querySelector('[data-agent-rp-surface=\"launch-composer\"]') !== null",
+    'the roleplay launch composer')
   await waitForExpression(cdp, sessionId, `(() => {
-    const launcher = document.querySelector('[data-agent-rp-character-launcher]')
-    return [...(launcher?.querySelectorAll('button') ?? [])]
-      .some(candidate => candidate.textContent?.includes('备选开场 1')
-        && candidate.getAttribute('aria-pressed') === 'true')
-  })()`, 'the alternate greeting selected')
+    const primary = document.querySelector('select#agent-rp-launch-primary')
+    const preset = document.querySelector('select#agent-rp-launch-preset')
+    return primary instanceof HTMLSelectElement && preset instanceof HTMLSelectElement
+      && [...primary.options].some(option => option.value === ${JSON.stringify(characterId)})
+      && [...preset.options].some(option => option.value === ${JSON.stringify(presetId)})
+  })()`, 'the imported roleplay resources in the launch composer')
   assert.equal(await evaluate(cdp, sessionId, `(() => {
-    const select = document.querySelector('select#agent-rp-session-preset')
+    const select = document.querySelector('select#agent-rp-launch-primary')
     if (!(select instanceof HTMLSelectElement)) return false
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
-    setter?.call(select, ${JSON.stringify(presetId)})
+    setter?.call(select, ${JSON.stringify(characterId)})
     select.dispatchEvent(new Event('change', { bubbles: true }))
     return true
   })()`), true)
-  await waitForExpression(cdp, sessionId, `document
-    .querySelector('[data-agent-rp-character-launcher]')
-    ?.getAttribute('data-agent-rp-selected-preset-id') === ${JSON.stringify(presetId)}`,
-  'the imported preset selected for the roleplay launch')
   await waitForExpression(cdp, sessionId, `(() => {
-    const button = document.querySelector('[data-agent-rp-start-readiness]')
+    const greeting = document.querySelector('select#agent-rp-launch-greeting')
+    return greeting instanceof HTMLSelectElement && greeting.options.length > 1
+  })()`, 'the imported character details in the launch composer')
+  assert.equal(await evaluate(cdp, sessionId, `(() => {
+    const greeting = document.querySelector('select#agent-rp-launch-greeting')
+    const preset = document.querySelector('select#agent-rp-launch-preset')
+    if (!(greeting instanceof HTMLSelectElement) || !(preset instanceof HTMLSelectElement)) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    setter?.call(greeting, '1')
+    greeting.dispatchEvent(new Event('change', { bubbles: true }))
+    setter?.call(preset, ${JSON.stringify(presetId)})
+    preset.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), true)
+  await waitForExpression(cdp, sessionId, `(() => {
+    const greeting = document.querySelector('select#agent-rp-launch-greeting')
+    const preset = document.querySelector('select#agent-rp-launch-preset')
+    const button = document.querySelector('[data-agent-rp-surface="launch-composer"] [data-agent-rp-start-readiness]')
     return button instanceof HTMLButtonElement && !button.disabled
-      && button.getAttribute('data-agent-rp-start-action') === 'start'
-  })()`, 'the roleplay launch action becoming ready')
+      && greeting instanceof HTMLSelectElement && greeting.value === '1'
+      && preset instanceof HTMLSelectElement && preset.value === ${JSON.stringify(presetId)}
+  })()`, 'the selected greeting, preset, and launch action becoming ready')
+  const beforeLaunch = await rpc('session.list', {})
+  assert.ok(Array.isArray(beforeLaunch.items), 'session.list returned no pre-launch baseline')
+  const beforeLaunchIds = new Set(beforeLaunch.items.map(item => item.sessionId))
   await evaluate(
     cdp,
     sessionId,
-    "document.querySelector('[data-agent-rp-start-readiness]')?.click()",
+    "document.querySelector('[data-agent-rp-surface=\"launch-composer\"] [data-agent-rp-start-readiness]')?.click()",
   )
-  await waitForExpression(cdp, sessionId, `(() => {
-    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
-    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
-    const current = sessions?.list?.getSnapshot?.().current
-    return typeof current === 'string' && current !== ${JSON.stringify(sourceSessionId)}
-      && document.querySelector('[data-agent-rp-character-launcher]') === null
-  })()`, 'the UI-launched roleplay Session')
-  const launchedSessionId = await evaluate(cdp, sessionId, `(() => {
-    const ctx = globalThis.__DSH_SMOKE_CONTEXT__
-    const sessions = ctx?.get?.('sessions') ?? ctx?.sessions
-    return sessions?.list?.getSnapshot?.().current
-  })()`)
-  assert.equal(typeof launchedSessionId, 'string')
+  await waitForExpression(cdp, sessionId,
+    "document.querySelector('[data-agent-rp-surface=\"launch-composer\"]') === null",
+    'the roleplay launch composer closing after Session creation')
   await waitForExpression(
     cdp,
     sessionId,
     `document.body?.innerText?.includes(${JSON.stringify(expectedGreeting)}) === true`,
     'the selected greeting in the conversation UI',
   )
+  let launchedSessionId
+  const sessionDeadline = Date.now() + 15_000
+  while (Date.now() < sessionDeadline && launchedSessionId === undefined) {
+    const afterLaunch = await rpc('session.list', {})
+    launchedSessionId = afterLaunch.items?.find(item =>
+      typeof item.sessionId === 'string'
+      && !beforeLaunchIds.has(item.sessionId)
+      && item.agentPreset === 'agent-rp')?.sessionId
+    if (launchedSessionId === undefined) await delay(200)
+  }
+  assert.equal(typeof launchedSessionId, 'string', 'UI launch did not create an Agent RP Session')
   const history = await rpc('session.history', { sessionId: launchedSessionId })
   assert.ok(Array.isArray(history.events), 'session.history returned no UI-launched events')
   const events = history.events.map(item => item.event)

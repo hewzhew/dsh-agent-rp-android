@@ -465,15 +465,12 @@ public class HarnessController {
         return completed;
     }
 
-    /** 第 ⑤ 步完成判定：固定 DSH 与其 node-pty 原生模块均已就绪。 */
+    /** 第 ⑤ 步完成判定：固定 DSH runtime 与最终 launcher 均已就绪。 */
     private boolean isHarnessCoreReady() {
         return guestEntryExists("/usr/local/bin/dsh")
                 && RuntimeManifest.DSH_VERSION.equals(packageVersion(
-                "/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json"))
-                && (guestEntryExists("/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty/"
-                + "prebuilds/linux-arm64/pty.node")
-                || guestEntryExists("/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty/"
-                + "build/Release/pty.node"));
+                RuntimeManifest.DSH_RUNTIME_GUEST
+                        + "/node_modules/@deepseek-ai/dsh/package.json"));
     }
 
     private String packageVersion(String guestManifestPath) {
@@ -486,9 +483,9 @@ public class HarnessController {
     }
 
     private String stepCacheSignature() {
-        return RuntimeManifest.DSH_VERSION + "|" + RuntimeManifest.AGENT_RP_PACKAGE_VERSION
-                + "|" + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION
-                + "|" + RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION;
+        return RuntimeManifest.PNPM_VERSION + "|" + RuntimeManifest.DSH_VERSION
+                + "|" + RuntimeManifest.AGENT_RP_PACKAGE_VERSION
+                + "|" + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION;
     }
 
     private void restoreStepCache() {
@@ -576,9 +573,14 @@ public class HarnessController {
         requireRootfs();
         requireTools();
         setProgress("安装 Node 附加工具（pnpm / node-gyp）", 90);
-        runStep("安装 pnpm", 91,
-                "(pnpm -v >/dev/null 2>&1 && echo 'pnpm 已就绪，跳过安装') || " +
-                "npm install -g pnpm@11.7.0 --registry=https://registry.npmmirror.com 2>&1 | tail -3");
+        if (RuntimeManifest.PNPM_VERSION.equals(packageVersion(
+                "/usr/local/lib/node_modules/pnpm/package.json"))) {
+            setProgress("pnpm " + RuntimeManifest.PNPM_VERSION + " 已就绪", 91);
+        } else {
+            runStep("安装 pnpm " + RuntimeManifest.PNPM_VERSION, 91,
+                    "npm install -g pnpm@" + RuntimeManifest.PNPM_VERSION
+                            + " --registry=https://registry.npmmirror.com 2>&1 | tail -3");
+        }
         runStep("安装 node-gyp（node-pty 编译必需）", 95,
                 "(node-gyp --version >/dev/null 2>&1 && echo 'node-gyp 已就绪') || " +
                 "npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -3");
@@ -588,6 +590,8 @@ public class HarnessController {
     /** ④ pnpm / node-gyp 是否就绪 */
     private boolean pnpmExtrasReady() {
         return guestEntryExists("/usr/local/bin/pnpm")
+                && RuntimeManifest.PNPM_VERSION.equals(packageVersion(
+                "/usr/local/lib/node_modules/pnpm/package.json"))
                 && guestEntryExists("/usr/local/bin/node-gyp");
     }
 
@@ -740,6 +744,9 @@ public class HarnessController {
     /** ⑤ 安装清单固定的 deepseek-harness 版本。 */
     private void installHarness() throws Exception {
         requireRootfs();
+        if (!pnpmExtrasReady()) {
+            throw new Exception("前置步骤未完成，请先执行 ④ Node 附加工具（pnpm/node-gyp）");
+        }
         installPinnedHarness();
     }
 
@@ -758,35 +765,47 @@ public class HarnessController {
     private void installPinnedHarness() throws Exception {
         requireRootfs();
         requireTools();
+        String runtime = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST);
+        String packageRoot = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST
+                + "/node_modules/@deepseek-ai/dsh");
+        String pnpmBin = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST
+                + "/node_modules/.bin/dsh");
         setProgress("安装 DSH " + RuntimeManifest.DSH_VERSION, 91);
         runStep("DSH 安装环境准备", 92,
-                "npm config set allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs --location=user 2>/dev/null; " +
-                "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc");
+                "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc; "
+                        + "mkdir -p " + runtime);
         runStep("安装 " + RuntimeManifest.DSH_NPM_SPEC, 95,
-                "npm install -g " + RuntimeManifest.DSH_NPM_SPEC + " --force --registry=https://registry.npmmirror.com 2>&1 | tail -25; " +
-                "echo \">> npm 退出码: ${PIPESTATUS[0]}\"; " +
-                "if [ \"${PIPESTATUS[0]}\" != 0 ]; then echo 'npm 安装失败，请重试或检查网络'; exit 1; fi; " +
-                "npm list -g " + RuntimeManifest.DSH_NPM_SPEC + " --depth=0 >/dev/null");
+                "pnpm add --dir " + runtime + " --ignore-workspace --save-exact "
+                        + "--config.auto-install-peers=true --reporter=append-only "
+                        + "--allow-build=@deepseek-ai/dsh-subprocess-local "
+                        + "--allow-build=@google/genai --allow-build=koffi "
+                        + "--allow-build=node-pty --allow-build=protobufjs "
+                        + RuntimeManifest.DSH_NPM_SPEC + " 2>&1 | tail -35; "
+                        + "code=${PIPESTATUS[0]}; echo \">> pnpm 退出码: $code\"; "
+                        + "if [ \"$code\" != 0 ]; then "
+                        + "echo 'DSH 安装失败，请重试或检查下载源'; exit 1; fi; "
+                        + "test -f " + packageRoot + "/package.json");
         runStep("准备 node-pty 原生模块", 98,
                 "node-gyp --version >/dev/null 2>&1 || npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -2; " +
-                "npty_dir=$(find /usr/local/lib/node_modules -maxdepth 6 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
+                "npty_dir=$(find " + runtime + "/node_modules/.pnpm -maxdepth 4 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
                 "if [ -z \"$npty_dir\" ]; then " +
                 "echo '未找到 node-pty（说明 dsh 包没装上）'; " +
-                "echo '--- /usr/local/lib/node_modules ---'; ls /usr/local/lib/node_modules 2>&1; " +
-                "echo '--- @deepseek-ai 目录 ---'; ls /usr/local/lib/node_modules/@deepseek-ai/ 2>&1; " +
-                "echo '--- dsh 命令 ---'; command -v dsh || echo 'dsh 不存在'; " +
+                "echo '--- DSH runtime ---'; ls " + runtime + "/node_modules 2>&1; " +
                 "exit 1; fi; " +
                 "if [ ! -f \"$npty_dir/build/Release/pty.node\" ] && " +
                 "[ ! -f \"$npty_dir/prebuilds/linux-arm64/pty.node\" ]; then " +
                 "(cd \"$npty_dir\" && node-gyp rebuild > /tmp/dsh-node-pty-gyp.log 2>&1) || " +
                 "{ echo 'node-pty 编译失败：'; tail -10 /tmp/dsh-node-pty-gyp.log 2>&1; exit 1; }; fi; " +
                 "(test -f \"$npty_dir/build/Release/pty.node\" || " +
-                "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") && " +
-                "echo 'pty.node 已就绪' && command -v dsh && echo 'DSH 安装完成'");
+                "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") || exit 1; " +
+                "rm -f /usr/local/bin/dsh; ln -s " + pnpmBin + " /usr/local/bin/dsh; " +
+                "test \"$(dsh --version)\" = \"" + RuntimeManifest.DSH_VERSION + "\" || exit 1; " +
+                "rm -rf /usr/local/lib/node_modules/@deepseek-ai/dsh; " +
+                "echo 'pty.node 已就绪，DSH 安装完成'");
         setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
     }
 
-    /** 安装与固定 DSH 版本匹配的 Native Host Service Definition、provider、Consumer 与组合 patch。 */
+    /** 安装 Native Host Service Definition、loopback provider 与组合 patch。 */
     private void installBundledNativeHost() throws Exception {
         removeStaleNativeHostPackages();
         stageBundledNativeHostPackages();
@@ -799,27 +818,20 @@ public class HarnessController {
     private void stageBundledNativeHostPackages() throws Exception {
         String seam = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET);
         String provider = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET);
-        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET);
         stagePinnedAsset(RuntimeManifest.NATIVE_HOST_ASSET, seam,
                 RuntimeManifest.NATIVE_HOST_SHA256, "Native Host Service Definition");
         stagePinnedAsset(RuntimeManifest.NATIVE_HOST_HTTP_ASSET, provider,
                 RuntimeManifest.NATIVE_HOST_HTTP_SHA256, "Native Host HTTP provider");
-        stagePinnedAsset(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET, consumer,
-                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256,
-                "DSH rc.7 Native Host shell Consumer");
     }
 
     /** 返回一次性安装完整 Native Host 依赖闭包的命令。 */
     private String bundledNativeHostInstallCommand() {
         String seam = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_ASSET);
         String provider = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_HTTP_ASSET);
-        String consumer = bundledProfileAssetPath(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET);
         return "dsh plugin --profile web add " + shellQuote(seam)
-                + " " + shellQuote(provider)
-                + " " + shellQuote(consumer) + " && "
+                + " " + shellQuote(provider) + " && "
                 + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host/package.json && "
-                + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json && "
-                + "test -f /root/.dsh/profiles/web/node_modules/@dsh-mobile/native-host-shell-env-rc7/package.json";
+                + "test -f /root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh-native-host-http/package.json";
     }
 
     /** 覆盖更新后按版本补齐新增的 Native Host 包，已有正确版本时不运行包管理器。 */
@@ -840,18 +852,14 @@ public class HarnessController {
     private boolean bundledNativeHostPackagesReady() {
         String version = RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION;
         return profilePackageMatches("@deepseek-ai/dsh-native-host", version)
-                && profilePackageMatches("@deepseek-ai/dsh-native-host-http", version)
-                && profilePackageMatches("@dsh-mobile/native-host-shell-env-rc7",
-                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION);
+                && profilePackageMatches("@deepseek-ai/dsh-native-host-http", version);
     }
 
     private boolean bundledNativeHostAssetsReady() {
         return pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_ASSET,
                 RuntimeManifest.NATIVE_HOST_SHA256)
                 && pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_HTTP_ASSET,
-                RuntimeManifest.NATIVE_HOST_HTTP_SHA256)
-                && pinnedProfileAssetMatches(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET,
-                RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256);
+                RuntimeManifest.NATIVE_HOST_HTTP_SHA256);
     }
 
     /** Returns whether the bundled Agent RP package matches the APK runtime manifest. */
@@ -887,6 +895,7 @@ public class HarnessController {
         java.util.ArrayList<String> assets = new java.util.ArrayList<>();
         String staleBashEnv = "dsh-bash-env-0.0.1-rc.1.tgz";
         String staleConsumer = "dsh-native-host-bash-env-0.0.1-rc.1.tgz";
+        String staleRc7Consumer = "dsh-mobile-native-host-shell-env-rc7-0.1.0-rc.7.1.tgz";
         if (profileDependencyMatches("@deepseek-ai/dsh-bash-env",
                 "file:" + bundledProfileAssetPath(staleBashEnv))) {
             packages.add("@deepseek-ai/dsh-bash-env");
@@ -896,6 +905,11 @@ public class HarnessController {
                 "file:" + bundledProfileAssetPath(staleConsumer))) {
             packages.add("@deepseek-ai/dsh-native-host-bash-env");
             assets.add(bundledProfileAssetPath(staleConsumer));
+        }
+        if (profileDependencyMatches("@dsh-mobile/native-host-shell-env-rc7",
+                "file:" + bundledProfileAssetPath(staleRc7Consumer))) {
+            packages.add("@dsh-mobile/native-host-shell-env-rc7");
+            assets.add(bundledProfileAssetPath(staleRc7Consumer));
         }
         if (packages.isEmpty()) return;
         StringBuilder command = new StringBuilder("dsh plugin --profile web remove");
@@ -1447,12 +1461,11 @@ public class HarnessController {
                 .append("\n\n[pinned runtime]\n")
                 .append("rootfs=").append(RuntimeManifest.ROOTFS_VERSION).append('\n')
                 .append("node=").append(RuntimeManifest.NODE_VERSION).append('\n')
+                .append("pnpm=").append(RuntimeManifest.PNPM_VERSION).append('\n')
                 .append("dsh=").append(RuntimeManifest.DSH_VERSION).append('\n')
                 .append("agent_rp=").append(RuntimeManifest.AGENT_RP_PACKAGE_VERSION)
                 .append(" commit ").append(RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7)).append('\n')
                 .append("native_host=").append(RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION).append('\n')
-                .append("native_shell_consumer=")
-                .append(RuntimeManifest.NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION).append('\n')
                 .append("\n[installation]\n");
         for (int step = STEP_ROOTFS; step <= STEP_RUNTIME; step++) {
             report.append(stepName(step)).append('=')
@@ -1464,8 +1477,6 @@ public class HarnessController {
                 .append(profilePackageVersion("@deepseek-ai/dsh-native-host")).append('\n')
                 .append("native_http_installed=")
                 .append(profilePackageVersion("@deepseek-ai/dsh-native-host-http")).append('\n')
-                .append("native_shell_consumer_installed=")
-                .append(profilePackageVersion("@dsh-mobile/native-host-shell-env-rc7")).append('\n')
                 .append("\n[startup]\n")
                 .append("phase=").append(readiness.getPhase()).append('\n')
                 .append("summary=").append(readiness.describe()).append('\n')

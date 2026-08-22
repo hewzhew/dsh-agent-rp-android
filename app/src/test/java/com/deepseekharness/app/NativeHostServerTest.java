@@ -29,7 +29,7 @@ public class NativeHostServerTest {
         assertEquals("dsh.native-host", json.getString("protocol"));
         assertEquals(1, json.getInt("version"));
         assertEquals("android", json.getJSONObject("host").getString("platform"));
-        assertEquals("0.1.0-rc.7", json.getJSONObject("host").getString("dshVersion"));
+        assertEquals("0.1.1-rc.2", json.getJSONObject("host").getString("dshVersion"));
         JSONArray capabilities = json.getJSONArray("capabilities");
         assertEquals(1, capabilities.length());
         assertEquals("host.info", capabilities.getJSONObject(0).getString("id"));
@@ -70,7 +70,7 @@ public class NativeHostServerTest {
 
     private static NativeHostManifest manifest() {
         return new NativeHostManifest(
-                "com.dsh.agentrp.preview.mock", "0.1.0-spike.1-mock", "mock", "0.1.0-rc.7");
+                "com.dsh.agentrp.preview.mock", "0.1.0-spike.1-mock", "mock", "0.1.1-rc.2");
     }
 
     private static Response request(String url, String method) throws Exception {

@@ -11,8 +11,11 @@ public final class RuntimeManifest {
     public static final String NODE_SHA256 =
             "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc";
 
-    public static final String DSH_VERSION = "0.1.0-rc.7";
+    public static final String PNPM_VERSION = "11.19.0";
+
+    public static final String DSH_VERSION = "0.1.1-rc.2";
     public static final String DSH_NPM_SPEC = "@deepseek-ai/dsh@" + DSH_VERSION;
+    public static final String DSH_RUNTIME_GUEST = "/root/.dsha/runtime/dsh";
     public static final String NATIVE_HOST_SOURCE_COMMIT =
             "68b3830f20d2066f28359a20c050266b0941bdf4";
     public static final String NATIVE_HOST_PACKAGE_VERSION = "0.0.1-rc.1";
@@ -24,25 +27,20 @@ public final class RuntimeManifest {
             "dsh-native-host-http-0.0.1-rc.1.tgz";
     public static final String NATIVE_HOST_HTTP_SHA256 =
             "497f0af2dae417d0307e0002067e1e5557407a1fc432b1c3e34938f43a76bd92";
-    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_VERSION = "0.1.0-rc.7.1";
-    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET =
-            "dsh-mobile-native-host-shell-env-rc7-0.1.0-rc.7.1.tgz";
-    public static final String NATIVE_HOST_SHELL_ENV_ADAPTER_SHA256 =
-            "57b380b0f76e4dda9dfdf3d50b25f3b2588826b2bc3d3543a77d8559f33d807f";
     public static final String NATIVE_HOST_PATCH_ASSET = "native-host.cordis.patch.yml";
     public static final String NATIVE_HOST_PATCH_SHA256 =
-            "759f7030b1286d1a2be827860d08ab862c09701acc2f4a72d8b903f1727ca9e7";
+            "60d1555ec9fef96f92e331c8530f3f35f35d945c942eb0e538de87c6dac38236";
     public static final String BUNDLED_PROFILE_ASSET_DIR =
             "/root/.dsh/profiles/web/.dsha-artifacts";
     public static final String NATIVE_HOST_PATCH_GUEST =
             "/root/.dsh/profiles/web/native-host.cordis.patch.yml";
     public static final String AGENT_RP_COMMIT =
-            "130d235759f1e104e3c2a72b866362472fdf092d";
-    public static final String AGENT_RP_PACKAGE_VERSION = "0.0.0-rc.160";
+            "871cae5440aee00339f329f94c2e87b6be44e255";
+    public static final String AGENT_RP_PACKAGE_VERSION = "0.0.0-rc.197";
     public static final String AGENT_RP_ASSET =
-            "dsh-external-dsh-agent-rp-0.0.0-rc.160.tgz";
+            "dsh-external-dsh-agent-rp-0.0.0-rc.197.tgz";
     public static final String AGENT_RP_SHA256 =
-            "16755b23cc9be1ae99d9d3c63d9088c43b040d1694f22658603b2db5eb15c793";
+            "97745d48e65a40bcf47544111800e44821c76312ebcfe84c6e2117f6e61ac23c";
 
     private RuntimeManifest() {
     }

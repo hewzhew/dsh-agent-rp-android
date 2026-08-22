@@ -181,18 +181,25 @@ if ($SourceDshRoot) {
     $DshWorkingDirectory = Join-Path $PublishedRuntimeRoot 'node_modules\@deepseek-ai\dsh'
     $DshManifest = Join-Path $DshWorkingDirectory 'package.json'
     $DshBin = Join-Path $DshWorkingDirectory 'lib\bin.js'
+    $PnpmVirtualStore = Join-Path $PublishedRuntimeRoot 'node_modules\.pnpm'
     if (-not (Test-ManifestVersion $DshManifest $PinnedDshVersion) -or
-            -not (Test-Path -LiteralPath $DshBin -PathType Leaf)) {
+            -not (Test-Path -LiteralPath $DshBin -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $PnpmVirtualStore -PathType Container)) {
         if (Test-Path -LiteralPath $PublishedRuntimeRoot) {
             Remove-Item -LiteralPath $PublishedRuntimeRoot -Recurse -Force
         }
         New-Item -ItemType Directory -Path $PublishedRuntimeRoot | Out-Null
-        $Npm = (Get-Command npm.cmd -ErrorAction Stop).Source
-        & $Npm install --prefix $PublishedRuntimeRoot --no-save --no-package-lock --force `
+        $Pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
+        & $Pnpm add --dir $PublishedRuntimeRoot --ignore-workspace --save-exact `
+            --config.auto-install-peers=true --reporter=append-only `
+            --allow-build=@deepseek-ai/dsh-subprocess-local `
+            --allow-build=@google/genai --allow-build=koffi `
+            --allow-build=node-pty --allow-build=protobufjs `
             "@deepseek-ai/dsh@$PinnedDshVersion" *> (Join-Path $Logs 'runtime-install.log')
         if ($LASTEXITCODE -ne 0 -or
                 -not (Test-ManifestVersion $DshManifest $PinnedDshVersion) -or
-                -not (Test-Path -LiteralPath $DshBin -PathType Leaf)) {
+                -not (Test-Path -LiteralPath $DshBin -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $PnpmVirtualStore -PathType Container)) {
             throw "Installing Android's pinned DSH runtime failed: $PinnedDshVersion"
         }
     }

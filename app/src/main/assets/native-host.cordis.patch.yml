@@ -1,6 +1,3 @@
 - insert:
     - id: native-host-http
       name: '@deepseek-ai/dsh-native-host-http'
-
-    - id: native-host-shell-env
-      name: '@dsh-mobile/native-host-shell-env-rc7'

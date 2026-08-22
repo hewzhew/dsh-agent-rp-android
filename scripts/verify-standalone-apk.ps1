@@ -53,7 +53,6 @@ try {
             'lib/arm64-v8a/libtalloc.so',
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_ASSET')",
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_HTTP_ASSET')",
-            "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_SHELL_ENV_ADAPTER_ASSET')",
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_PATCH_ASSET')",
             "assets/$(Read-RuntimeManifestString 'AGENT_RP_ASSET')"
         )
