@@ -15,6 +15,7 @@ const sessionId = argument('--session-id')
 const characterId = argument('--character-id')
 const presetId = argument('--preset-id')
 const expectedGreeting = argument('--expected-greeting')
+const stateSessionId = argument('--state-session-id')
 
 async function requestJson(path, options = {}) {
   const response = await fetch(new URL(path, origin), {
@@ -76,10 +77,28 @@ assert.equal(characterSeed.data?.meta?.result?.selectedGreeting, expectedGreetin
 assert.equal(characterSeed.data?.meta?.raw?.data?.character_book?.entries?.length, 1)
 assert.equal(eventOfType(events, 'agent-rp/sillytavern-preset-seed').data?.libraryId, presetId)
 assert.ok(messageTexts(events, 'assistant/message').includes(expectedGreeting))
+const stateHistory = await rpc('session.history', { sessionId: stateSessionId })
+assert.ok(Array.isArray(stateHistory.events), 'Recovered state session.history returned no events')
+const stateEvents = stateHistory.events.map(item => item.event)
+const stateRun = stateEvents.find(event => event.type === 'command/run' && event.data?.name === 'rp-state')
+assert.equal(stateRun?.type, 'command/run')
+const stateDone = stateEvents.find(event => event.type === 'command/done'
+  && event.data?.commandId === stateRun?.data?.commandId)
+assert.equal(stateDone?.type, 'command/done')
+assert.equal(stateDone?.data?.kind, 'success')
+assert.match(stateDone?.data?.text ?? '', /^agent-rp-state-v0:/u)
+const stateRecord = JSON.parse(stateDone.data.text.slice('agent-rp-state-v0:'.length))
+assert.equal(stateRecord.id, 'state:android-smoke')
+assert.equal(stateRecord.revision, 1)
+assert.deepEqual(stateRecord.value, { phase: 'prepared' })
+assert.equal(stateRecord.sourceEventSeq, stateRun.seq)
+assert.equal(stateEvents.some(event => event.type === 'agent-rp/state'), false)
 
 process.stdout.write(`${JSON.stringify({
   format: 0,
   recovered: true,
+  stateRecovered: true,
+  stateSessionId,
   sessionId,
   characterId,
   presetId,

@@ -71,7 +71,7 @@ function Stop-SmokeServer([System.Diagnostics.Process]$Process) {
 function Start-SmokeServer([string]$LogName) {
     return Start-Process -FilePath $Node `
         -ArgumentList (@($DshNodeArguments) + @($DshBin, '--profile', 'web',
-            '--host', '127.0.0.1', '--port', [string]$Port)) `
+            '--host', '127.0.0.1', '--port', [string]$Port) + @($DshLaunchArguments)) `
         -WorkingDirectory $DshWorkingDirectory `
         -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $Logs "$LogName.log") `
@@ -162,6 +162,7 @@ $Logs = Join-Path $SmokeRoot 'logs'
 New-Item -ItemType Directory -Path $SmokeDshHome, $Logs | Out-Null
 
 $DshNodeArguments = @()
+$DshLaunchArguments = @()
 if ($SourceDshRoot) {
     $DshWorkingDirectory = (Resolve-Path -LiteralPath $SourceDshRoot).Path
     $DshBin = Join-Path $DshWorkingDirectory 'apps\cli\src\bin.ts'
@@ -171,6 +172,7 @@ if ($SourceDshRoot) {
         throw "DSH source CLI not found: $DshBin"
     }
 } else {
+    $DshLaunchArguments = @('--no-open')
     $PublishedRuntimeRoot = [System.IO.Path]::GetFullPath(
         (Join-Path $BuildRoot "published-dsh\$PinnedDshVersion"))
     $PublishedRuntimeParent = [System.IO.Path]::GetFullPath(
@@ -245,7 +247,9 @@ try {
             -not ($Behavior.sourceSessionId -is [string]) -or
             -not ($Behavior.characterId -is [string]) -or
             -not ($Behavior.presetId -is [string]) -or
-            -not ($Behavior.selectedGreeting -is [string])) {
+            -not ($Behavior.selectedGreeting -is [string]) -or
+            -not ($Behavior.stateSessionId -is [string]) -or
+            $Behavior.stateCommand -ne $true) {
         throw 'Bundled Agent RP behavior smoke returned an invalid summary.'
     }
 
@@ -275,13 +279,15 @@ try {
     $RecoveryLog = Join-Path $Logs 'recovery.log'
     & $Node $RecoverySmoke --origin $Origin --session-id $Client.sessionId `
         --character-id $Behavior.characterId --preset-id $Behavior.presetId `
-        --expected-greeting $Behavior.selectedGreeting *> $RecoveryLog
+        --expected-greeting $Behavior.selectedGreeting --state-session-id $Behavior.stateSessionId `
+        *> $RecoveryLog
     $RecoveryTimer.Stop()
     if ($LASTEXITCODE -ne 0) {
         throw 'Bundled Agent RP recovery smoke failed after restarting DSH.'
     }
     $Recovery = Get-Content -Raw -LiteralPath $RecoveryLog | ConvertFrom-Json
     if ($Recovery.format -ne 0 -or $Recovery.recovered -ne $true -or
+            $Recovery.stateRecovered -ne $true -or
             $Recovery.sessionId -ne $Client.sessionId) {
         throw 'Bundled Agent RP recovery smoke returned an invalid summary.'
     }

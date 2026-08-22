@@ -192,6 +192,39 @@ assert.equal(characterPresetSeed.data?.libraryId, presetId)
 assert.equal(characterPresetSeed.data?.result?.name, presetName)
 assert.ok(messageTexts(characterEvents, 'assistant/message').includes(selectedGreeting))
 
+const stateRequest = {
+  format: 0,
+  operation: 'set',
+  id: 'state:android-smoke',
+  expectedRevision: 0,
+  value: { phase: 'prepared' },
+}
+const stateCommand = await requestJson('/api/agent-rp/command', {
+  method: 'POST',
+  json: {
+    format: 0,
+    sessionId: characterLaunch.sessionId,
+    line: `/rp-state ${JSON.stringify(stateRequest)}`,
+  },
+})
+assert.equal(stateCommand.matched, true)
+assert.match(stateCommand.commandId ?? '', /\S/u)
+const stateEvents = await sessionHistory(characterLaunch.sessionId)
+const stateRun = stateEvents.find(event => event.type === 'command/run'
+  && event.data?.commandId === stateCommand.commandId)
+assert.equal(stateRun?.type, 'command/run')
+assert.equal(stateRun?.data?.name, 'rp-state')
+const stateDone = stateEvents.find(event => event.type === 'command/done'
+  && event.data?.commandId === stateCommand.commandId)
+assert.equal(stateDone?.type, 'command/done')
+assert.equal(stateDone?.data?.kind, 'success')
+assert.match(stateDone?.data?.text ?? '', /^agent-rp-state-v0:/u)
+const stateRecord = JSON.parse(stateDone.data.text.slice('agent-rp-state-v0:'.length))
+assert.deepEqual(stateRecord.value, stateRequest.value)
+assert.equal(stateRecord.id, stateRequest.id)
+assert.equal(stateRecord.revision, 1)
+assert.equal(stateEvents.some(event => event.type === 'agent-rp/state'), false)
+
 const importedAssistant = 'Imported first turn.'
 const importedUser = 'Imported reply.'
 const chatJsonl = [
@@ -261,5 +294,7 @@ process.stdout.write(`${JSON.stringify({
   workspaceId: workspace.workspace.workspaceId,
   sourceSessionId: sourceSession.sessionId,
   selectedGreeting,
+  stateCommand: true,
+  stateSessionId: characterLaunch.sessionId,
   launchedSessions: [characterLaunch.sessionId, chatLaunch.sessionId],
 })}\n`)
