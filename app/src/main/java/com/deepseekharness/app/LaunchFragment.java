@@ -41,6 +41,7 @@ public class LaunchFragment extends Fragment {
     private LinearLayout controls;
     private boolean externalDevelopment;
     private boolean fullscreen = false;
+    private boolean backDispatchPending = false;
     private volatile boolean polling = false;
     private boolean previewBusy = false;
     private ValueCallback<Uri[]> pendingFileChooser;
@@ -61,9 +62,35 @@ public class LaunchFragment extends Fragment {
     private final OnBackPressedCallback backCallback = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
-            exitFullscreen();
+            dispatchLayeredBack();
         }
     };
+
+    /** Let the web surface close its top layer, then use history, then leave immersive preview. */
+    private void dispatchLayeredBack() {
+        WebView current = webView;
+        if (backDispatchPending || current == null) return;
+        backDispatchPending = true;
+        try {
+            current.evaluateJavascript(WebBackBridge.dispatchScript(), result -> {
+                backDispatchPending = false;
+                if (!isAdded() || !fullscreen || webView != current) return;
+                if (WebBackBridge.wasHandled(result)) return;
+                if (current.canGoBack()) {
+                    current.goBack();
+                } else {
+                    exitFullscreen();
+                }
+            });
+        } catch (Throwable ignored) {
+            backDispatchPending = false;
+            if (current.canGoBack()) {
+                current.goBack();
+            } else {
+                exitFullscreen();
+            }
+        }
+    }
 
     /** 初始化只承载本机 DSH 页面并把外部导航交给系统浏览器的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -414,6 +441,7 @@ public class LaunchFragment extends Fragment {
 
     private void exitFullscreen() {
         fullscreen = false;
+        backDispatchPending = false;
         backCallback.setEnabled(false);
         controls.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.VISIBLE);
