@@ -47,6 +47,8 @@ public class LaunchFragment extends Fragment {
     private ValueCallback<Uri[]> pendingFileChooser;
     private final java.util.concurrent.atomic.AtomicLong pollGeneration =
             new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong webReadinessGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -133,6 +135,16 @@ public class LaunchFragment extends Fragment {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return routeTopLevelNavigation(Uri.parse(url));
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (view != webView || !isAdded()) return;
+                if (isLoopbackNavigation(Uri.parse(url))) {
+                    pollWebAppReady(view);
+                } else {
+                    cancelWebAppReadiness();
+                }
+            }
         });
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -162,7 +174,7 @@ public class LaunchFragment extends Fragment {
     }
 
     /** 允许当前 DSH loopback 端口留在 WebView，其余 HTTPS 地址交给系统浏览器。 */
-    private boolean routeTopLevelNavigation(Uri uri) {
+    private boolean isLoopbackNavigation(Uri uri) {
         int configuredPort;
         try {
             configuredPort = Integer.parseInt(c.getPort());
@@ -173,7 +185,12 @@ public class LaunchFragment extends Fragment {
         boolean loopback = "http".equalsIgnoreCase(uri.getScheme())
                 && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
                 && uri.getPort() == configuredPort;
-        if (loopback) return false;
+        return loopback;
+    }
+
+    /** 允许当前 DSH loopback 端口留在 WebView，其余 HTTPS 地址交给系统浏览器。 */
+    private boolean routeTopLevelNavigation(Uri uri) {
+        if (isLoopbackNavigation(uri)) return false;
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
             Toast.makeText(requireContext(), "已阻止非 HTTPS 外部导航", Toast.LENGTH_SHORT).show();
             return true;
@@ -404,8 +421,9 @@ public class LaunchFragment extends Fragment {
         previewBusy = true;
         try {
             String url = "http://127.0.0.1:" + c.getPort() + "/";
+            cancelWebAppReadiness();
+            statusText.setText("Web UI 已就绪，正在装载 Agent RP…");
             loadPreview(url);
-            enterFullscreen();
         } catch (Throwable t) {
             // 预览闪避：内核异常不拖垮 App
             try {
@@ -415,6 +433,46 @@ public class LaunchFragment extends Fragment {
         } finally {
             previewBusy = false;
         }
+    }
+
+    /** Wait for the actual Agent RP client marker before hiding native startup context. */
+    private void pollWebAppReady(WebView current) {
+        long generation = webReadinessGeneration.incrementAndGet();
+        probeWebAppReady(generation, current, 0);
+    }
+
+    private void probeWebAppReady(long generation, WebView current, int attempt) {
+        if (generation != webReadinessGeneration.get() || webView != current || !isAdded()) return;
+        try {
+            current.evaluateJavascript(WebAppReadiness.probeScript(), result -> {
+                if (generation != webReadinessGeneration.get() || webView != current || !isAdded()) return;
+                WebAppReadiness.Phase phase = WebAppReadiness.parse(result);
+                if (phase == WebAppReadiness.Phase.AGENT_RP_READY) {
+                    statusText.setText(WebAppReadiness.describe(phase));
+                    enterFullscreen();
+                    return;
+                }
+                statusText.setText(WebAppReadiness.describe(phase));
+                if (attempt >= 119) {
+                    statusText.setText("Web UI 已打开，但 Agent RP 没有在 30 秒内完成装载。"
+                            + "\n可以保留当前页面并导出启动诊断，不必反复重启。");
+                    return;
+                }
+                mainHandler.postDelayed(
+                        () -> probeWebAppReady(generation, current, attempt + 1), 250);
+            });
+        } catch (Throwable ignored) {
+            if (attempt >= 119) {
+                statusText.setText("无法确认 Agent RP 页面是否完成装载，可尝试重新加载预览。");
+                return;
+            }
+            mainHandler.postDelayed(
+                    () -> probeWebAppReady(generation, current, attempt + 1), 250);
+        }
+    }
+
+    private void cancelWebAppReadiness() {
+        webReadinessGeneration.incrementAndGet();
     }
 
     private void enterFullscreen() {
@@ -455,6 +513,7 @@ public class LaunchFragment extends Fragment {
     @Override
     public void onDestroyView() {
         cancelReadinessPoll();
+        cancelWebAppReadiness();
         cancelPendingFileChooser();
         if (webView != null) {
             webView.stopLoading();

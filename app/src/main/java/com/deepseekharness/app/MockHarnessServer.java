@@ -51,7 +51,7 @@ final class MockHarnessServer {
                 ".shell{max-width:720px;margin:auto;padding:32px 22px}.badge{display:inline-block;padding:5px 10px;" +
                 "border:1px solid #2f81f7;border-radius:999px;color:#79c0ff}.card{margin-top:22px;padding:20px;" +
                 "background:#161b22;border:1px solid #30363d;border-radius:16px}code{color:#a5d6ff}</style>" +
-                "<body><main class='shell'><span class='badge'>Mock runtime · loopback only</span>" +
+                "<body><main class='shell' data-dsha-agent-rp-ready><span class='badge'>Mock runtime · loopback only</span>" +
                 "<h1>Agent RP Android</h1><p>原生壳、WebView 导航与 Android 前台服务已经连通。</p>" +
                 "<section class='card'><b>固定运行时</b><p>DSH <code>" +
                 RuntimeManifest.DSH_VERSION + "</code></p>" +
