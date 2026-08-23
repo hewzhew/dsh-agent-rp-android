@@ -96,14 +96,14 @@ tasks.register('verifyRuntimePolicy') {
             'src/main/assets/native-host.cordis.patch.yml',
             'src/main/assets/dsh-native-host-0.0.1-rc.1.tgz',
             'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz',
-            'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.242.tgz')
+            'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.243.tgz')
     doLast {
         def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
         def launchFragment = file('src/main/java/com/deepseekharness/app/LaunchFragment.java').text
         def hostManifest = file('src/main/java/com/deepseekharness/app/NativeHostManifest.java').text
         def hostServer = file('src/main/java/com/deepseekharness/app/NativeHostServer.java').text
         def runtimeManifest = file('src/main/java/com/deepseekharness/app/RuntimeManifest.java').text
-        def agentRpArchive = file('src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.242.tgz')
+        def agentRpArchive = file('src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.243.tgz')
         def agentRpTree = tarTree(resources.gzip(agentRpArchive))
         def agentRpManifests = agentRpTree.matching { include 'package/package.json' }.files
         def agentRpPatches = agentRpTree.matching { include 'package/cordis.patch.yml' }.files
@@ -144,7 +144,7 @@ tasks.register('verifyRuntimePolicy') {
             throw new GradleException('RuntimeManifest still references DSH 0.1.0-rc.6')
         }
         if (agentRpManifest.name != '@dsh-external/dsh-agent-rp'
-                || agentRpManifest.version != '0.0.0-rc.242'
+                || agentRpManifest.version != '0.0.0-rc.243'
                 || agentRpManifest.exports['./client'] != './lib/client.js'
                 || agentRpManifest.dsh.bundle.patch != './cordis.patch.yml'
                 || agentRpManifest.dsh.client.platform != 'web'
@@ -213,8 +213,8 @@ tasks.register('verifyRuntimePolicy') {
         }
 
         [
-                'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.242.tgz':
-                        '85d51e5d34b3aa793755cc4ae516924b10653fd8d28eabecc0aae86c197382d4',
+                'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.243.tgz':
+                        '91b0045fc99baac501e9b0fabd583deb0dd137468ed9fffbe44ae524c95b3ea4',
                 'src/main/assets/dsh-native-host-0.0.1-rc.1.tgz':
                         'ab21fd34d5296319420e3a3d97564d28024aeeba0e2bc207779e9d4c93fbdcf0',
                 'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz':
