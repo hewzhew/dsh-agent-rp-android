@@ -11,21 +11,28 @@ import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+
 import org.json.JSONException;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 任务完成通知器：订阅 DSH 公开的 Host 生命周期流。
@@ -47,8 +54,12 @@ public class TaskNotifier {
     private final Context ctx;
     private final HarnessController c;
     private final TaskLifecycleTracker tracker = new TaskLifecycleTracker();
+    private final OkHttpClient webSocketClient = new OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
     private ExecutorService executor;
-    private volatile HttpURLConnection activeStream;
+    private volatile WebSocket activeSocket;
 
     public TaskNotifier(Context ctx, HarnessController c) {
         this.ctx = ctx;
@@ -66,10 +77,12 @@ public class TaskNotifier {
     public synchronized void stop() {
         ExecutorService owner = executor;
         executor = null;
-        HttpURLConnection stream = activeStream;
-        activeStream = null;
-        if (stream != null) stream.disconnect();
+        WebSocket socket = activeSocket;
+        activeSocket = null;
+        if (socket != null) socket.cancel();
         if (owner != null) owner.shutdownNow();
+        webSocketClient.dispatcher().executorService().shutdown();
+        webSocketClient.connectionPool().evictAll();
         tracker.clear();
     }
 
@@ -77,11 +90,14 @@ public class TaskNotifier {
         return executor == owner;
     }
 
-    private synchronized boolean activateStream(ExecutorService owner,
-                                                HttpURLConnection connection) {
+    private synchronized boolean activateSocket(ExecutorService owner, WebSocket socket) {
         if (executor != owner) return false;
-        activeStream = connection;
+        activeSocket = socket;
         return true;
+    }
+
+    private synchronized void deactivateSocket(WebSocket socket) {
+        if (activeSocket == socket) activeSocket = null;
     }
 
     private void listen(ExecutorService owner) {
@@ -114,57 +130,70 @@ public class TaskNotifier {
     }
 
     private void listenOnce(ExecutorService owner) throws IOException {
-        HttpURLConnection connection = open("/api/events.host", "GET");
-        connection.setRequestProperty("Accept", "text/event-stream");
-        connection.setReadTimeout(0);
-        if (!activateStream(owner, connection)) {
-            connection.disconnect();
+        CountDownLatch closed = new CountDownLatch(1);
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        Request request = new Request.Builder()
+                .url("ws://127.0.0.1:" + c.getPort() + "/api/events.host")
+                .build();
+        WebSocket socket = webSocketClient.newWebSocket(request, new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket webSocket, Response response) {
+                if (!activateSocket(owner, webSocket)) {
+                    webSocket.cancel();
+                    return;
+                }
+                try {
+                    Set<String> runningSessions = fetchRunningSessions();
+                    if (owns(owner)) tracker.replaceRunning(runningSessions);
+                } catch (IOException | JSONException e) {
+                    if (owns(owner)) {
+                        tracker.clear();
+                        Log.w(TAG, "Could not establish session.list lifecycle baseline", e);
+                    }
+                }
+            }
+
+            @Override
+            public void onMessage(WebSocket webSocket, String text) {
+                dispatchFrame(owner, text);
+            }
+
+            @Override
+            public void onClosing(WebSocket webSocket, int code, String reason) {
+                webSocket.close(code, reason);
+            }
+
+            @Override
+            public void onClosed(WebSocket webSocket, int code, String reason) {
+                deactivateSocket(webSocket);
+                closed.countDown();
+            }
+
+            @Override
+            public void onFailure(WebSocket webSocket, Throwable error, Response response) {
+                String suffix = response == null ? "" : " (HTTP " + response.code() + ")";
+                failure.compareAndSet(null,
+                        new IOException("events.host WebSocket failed" + suffix, error));
+                deactivateSocket(webSocket);
+                closed.countDown();
+            }
+        });
+        try {
+            closed.await();
+        } catch (InterruptedException e) {
+            socket.cancel();
+            Thread.currentThread().interrupt();
             return;
         }
-        try {
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new IOException("events.host returned " + connection.getResponseCode());
-            }
-            if (!owns(owner)) return;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    connection.getInputStream(), StandardCharsets.UTF_8))) {
-                try {
-                    tracker.replaceRunning(fetchRunningSessions());
-                } catch (IOException | JSONException e) {
-                    tracker.clear();
-                    Log.w(TAG, "Could not establish session.list lifecycle baseline", e);
-                }
-                readEvents(owner, reader);
-            }
-        } finally {
-            if (activeStream == connection) activeStream = null;
-            connection.disconnect();
-        }
+        IOException error = failure.get();
+        if (error != null && owns(owner)) throw error;
     }
 
-    private void readEvents(ExecutorService owner, BufferedReader reader) throws IOException {
-        StringBuilder data = new StringBuilder();
-        String line;
-        while (owns(owner) && (line = reader.readLine()) != null) {
-            if (line.isEmpty()) {
-                dispatchData(owner, data);
-                data.setLength(0);
-                continue;
-            }
-            if (!line.startsWith("data:")) continue;
-            String value = line.substring(5);
-            if (value.startsWith(" ")) value = value.substring(1);
-            if (data.length() > 0) data.append('\n');
-            data.append(value);
-        }
-        dispatchData(owner, data);
-    }
-
-    private void dispatchData(ExecutorService owner, StringBuilder data) {
-        if (!owns(owner) || data.length() == 0) return;
+    private void dispatchFrame(ExecutorService owner, String data) {
+        if (!owns(owner) || data.isEmpty()) return;
         try {
             TaskLifecycleProtocol.SessionStatus status =
-                    TaskLifecycleProtocol.parseStatusFrame(data.toString());
+                    TaskLifecycleProtocol.parseStatusFrame(data);
             if (status != null && tracker.accept(status) && !appInForeground) notifyDone();
         } catch (JSONException e) {
             Log.w(TAG, "Ignoring malformed DSH lifecycle frame", e);

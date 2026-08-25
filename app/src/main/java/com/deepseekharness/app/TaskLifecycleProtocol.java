@@ -14,7 +14,7 @@ final class TaskLifecycleProtocol {
     private TaskLifecycleProtocol() {
     }
 
-    /** One authoritative running-state transition from {@code /api/events.host}. */
+    /** One authoritative running-state transition from the {@code /api/events.host} WebSocket. */
     static final class SessionStatus {
         private final String sessionId;
         private final boolean running;
@@ -34,7 +34,7 @@ final class TaskLifecycleProtocol {
     }
 
     /**
-     * Parses one SSE data field, returning only the public host/session-status frame.
+     * Parses one WebSocket text frame, returning only the public host/session-status frame.
      * Other host frames are deliberately ignored.
      */
     static SessionStatus parseStatusFrame(String json) throws JSONException {
