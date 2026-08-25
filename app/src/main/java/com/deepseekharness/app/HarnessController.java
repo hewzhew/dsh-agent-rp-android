@@ -799,7 +799,9 @@ public class HarnessController {
                         + "test -f " + packageRoot + "/package.json");
         runStep("验证 Agent Host 原生模块与插件事件能力", 98,
                 "node-gyp --version >/dev/null 2>&1 || npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -2; " +
-                "npty_dir=$(find " + runtime + "/node_modules/.pnpm -maxdepth 4 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
+                "npty_dir=" + runtime + "/node_modules/node-pty; " +
+                "if [ ! -d \"$npty_dir\" ]; then " +
+                "npty_dir=$(find " + runtime + "/node_modules/.pnpm -maxdepth 4 -path '*/node-pty' -type d 2>/dev/null | head -1); fi; " +
                 "if [ -z \"$npty_dir\" ]; then " +
                 "echo '未找到 node-pty（说明 dsh 包没装上）'; " +
                 "echo '--- DSH runtime ---'; ls " + runtime + "/node_modules 2>&1; " +
