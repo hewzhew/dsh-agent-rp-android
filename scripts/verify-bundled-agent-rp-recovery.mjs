@@ -86,13 +86,17 @@ const stateDone = stateEvents.find(event => event.type === 'command/done'
   && event.data?.commandId === stateRun?.data?.commandId)
 assert.equal(stateDone?.type, 'command/done')
 assert.equal(stateDone?.data?.kind, 'success')
-assert.match(stateDone?.data?.text ?? '', /^agent-rp-state-v0:/u)
-const stateRecord = JSON.parse(stateDone.data.text.slice('agent-rp-state-v0:'.length))
+assert.equal(stateDone?.data?.text, undefined)
+const stateEvent = stateEvents.find(event => event.type === 'agent-rp/state'
+  && event.data?.sourceEventSeq === stateRun.seq)
+assert.equal(stateEvent?.type, 'agent-rp/state')
+assert.equal(stateEvent?.ignorable, true)
+assert.equal(stateDone?.data?.sourceEventSeq, stateEvent.seq)
+const stateRecord = stateEvent.data
 assert.equal(stateRecord.id, 'state:android-smoke')
 assert.equal(stateRecord.revision, 1)
 assert.deepEqual(stateRecord.value, { phase: 'prepared' })
 assert.equal(stateRecord.sourceEventSeq, stateRun.seq)
-assert.equal(stateEvents.some(event => event.type === 'agent-rp/state'), false)
 
 process.stdout.write(`${JSON.stringify({
   format: 0,

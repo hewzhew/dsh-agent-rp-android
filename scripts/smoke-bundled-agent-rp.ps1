@@ -144,6 +144,7 @@ $AssetName = Read-RuntimeManifestString 'AGENT_RP_ASSET'
 $ExpectedVersion = Read-RuntimeManifestString 'AGENT_RP_PACKAGE_VERSION'
 $ExpectedHash = Read-RuntimeManifestString 'AGENT_RP_SHA256'
 $PinnedDshVersion = Read-RuntimeManifestString 'DSH_VERSION'
+$AgentHostRunnerVersion = Read-RuntimeManifestString 'AGENT_HOST_RUNNER_VERSION'
 $Asset = Join-Path $AndroidRoot "app\src\main\assets\$AssetName"
 if (-not (Test-Path -LiteralPath $Asset -PathType Leaf)) {
     throw "Bundled Agent RP archive not found: $Asset"
@@ -151,6 +152,40 @@ if (-not (Test-Path -LiteralPath $Asset -PathType Leaf)) {
 $ActualHash = (Get-FileHash -LiteralPath $Asset -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($ActualHash -ne $ExpectedHash) {
     throw "Bundled Agent RP digest mismatch: expected $ExpectedHash, received $ActualHash"
+}
+$AgentHostAssets = @(
+    @{
+        ManifestName = 'AGENT_HOST_PACKAGE_ASSET'
+        HashName = 'AGENT_HOST_PACKAGE_SHA256'
+        Destination = 'package.json'
+    },
+    @{
+        ManifestName = 'AGENT_HOST_LOCK_ASSET'
+        HashName = 'AGENT_HOST_LOCK_SHA256'
+        Destination = 'pnpm-lock.yaml'
+    },
+    @{
+        ManifestName = 'AGENT_HOST_WORKSPACE_ASSET'
+        HashName = 'AGENT_HOST_WORKSPACE_SHA256'
+        Destination = 'pnpm-workspace.yaml'
+    },
+    @{
+        ManifestName = 'AGENT_HOST_SESSION_PATCH_ASSET'
+        HashName = 'AGENT_HOST_SESSION_PATCH_SHA256'
+        Destination = 'patches\@deepseek-ai__dsh-session@0.1.1-rc.2.patch'
+    }
+)
+foreach ($entry in $AgentHostAssets) {
+    $entry.AssetName = Read-RuntimeManifestString $entry.ManifestName
+    $entry.ExpectedHash = Read-RuntimeManifestString $entry.HashName
+    $entry.Source = Join-Path $AndroidRoot "app\src\main\assets\$($entry.AssetName)"
+    if (-not (Test-Path -LiteralPath $entry.Source -PathType Leaf)) {
+        throw "Agent Host runner asset not found: $($entry.Source)"
+    }
+    $entry.ActualHash = (Get-FileHash -LiteralPath $entry.Source -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($entry.ActualHash -ne $entry.ExpectedHash) {
+        throw "Agent Host runner digest mismatch for $($entry.AssetName): expected $($entry.ExpectedHash), received $($entry.ActualHash)"
+    }
 }
 $Browser = Resolve-SmokeBrowser
 
@@ -173,39 +208,61 @@ if ($SourceDshRoot) {
     }
 } else {
     $DshLaunchArguments = @('--no-open')
-    $PublishedRuntimeRoot = [System.IO.Path]::GetFullPath(
-        (Join-Path $BuildRoot "published-dsh\$PinnedDshVersion"))
-    $PublishedRuntimeParent = [System.IO.Path]::GetFullPath(
-        (Join-Path $BuildRoot 'published-dsh'))
-    if ((Split-Path -Parent $PublishedRuntimeRoot) -ne $PublishedRuntimeParent) {
-        throw "Published DSH runtime escaped its cache directory: $PublishedRuntimeRoot"
+    $AgentHostRuntimeRoot = [System.IO.Path]::GetFullPath(
+        (Join-Path $BuildRoot "agent-host-runner\$AgentHostRunnerVersion"))
+    $AgentHostRuntimeParent = [System.IO.Path]::GetFullPath(
+        (Join-Path $BuildRoot 'agent-host-runner'))
+    if ((Split-Path -Parent $AgentHostRuntimeRoot) -ne $AgentHostRuntimeParent) {
+        throw "Agent Host runtime escaped its cache directory: $AgentHostRuntimeRoot"
     }
-    $DshWorkingDirectory = Join-Path $PublishedRuntimeRoot 'node_modules\@deepseek-ai\dsh'
+    $DshWorkingDirectory = Join-Path $AgentHostRuntimeRoot 'node_modules\@deepseek-ai\dsh'
     $DshManifest = Join-Path $DshWorkingDirectory 'package.json'
     $DshBin = Join-Path $DshWorkingDirectory 'lib\bin.js'
-    $PnpmVirtualStore = Join-Path $PublishedRuntimeRoot 'node_modules\.pnpm'
+    $PnpmVirtualStore = Join-Path $AgentHostRuntimeRoot 'node_modules\.pnpm'
+    $AgentHostMarker = Join-Path $AgentHostRuntimeRoot '.agent-rp-host-capability'
+    $CachedRunnerVersion = if (Test-Path -LiteralPath $AgentHostMarker -PathType Leaf) {
+        (Get-Content -Raw -LiteralPath $AgentHostMarker).Trim()
+    } else {
+        $null
+    }
     if (-not (Test-ManifestVersion $DshManifest $PinnedDshVersion) -or
             -not (Test-Path -LiteralPath $DshBin -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $PnpmVirtualStore -PathType Container)) {
-        if (Test-Path -LiteralPath $PublishedRuntimeRoot) {
-            Remove-Item -LiteralPath $PublishedRuntimeRoot -Recurse -Force
+            -not (Test-Path -LiteralPath $PnpmVirtualStore -PathType Container) -or
+            $CachedRunnerVersion -ne $AgentHostRunnerVersion) {
+        if (Test-Path -LiteralPath $AgentHostRuntimeRoot) {
+            Remove-Item -LiteralPath $AgentHostRuntimeRoot -Recurse -Force
         }
-        New-Item -ItemType Directory -Path $PublishedRuntimeRoot | Out-Null
+        New-Item -ItemType Directory -Path $AgentHostRuntimeRoot,
+            (Join-Path $AgentHostRuntimeRoot 'patches') | Out-Null
+        foreach ($entry in $AgentHostAssets) {
+            Copy-Item -LiteralPath $entry.Source `
+                -Destination (Join-Path $AgentHostRuntimeRoot $entry.Destination)
+        }
         $Pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
-        & $Pnpm add --dir $PublishedRuntimeRoot --ignore-workspace --save-exact `
-            --config.auto-install-peers=true --reporter=append-only `
-            --allow-build=@deepseek-ai/dsh-subprocess-local `
-            --allow-build=@google/genai --allow-build=koffi `
-            --allow-build=node-pty --allow-build=protobufjs `
-            "@deepseek-ai/dsh@$PinnedDshVersion" *> (Join-Path $Logs 'runtime-install.log')
+        & $Pnpm --dir $AgentHostRuntimeRoot install --frozen-lockfile `
+            --reporter=append-only *> (Join-Path $Logs 'runtime-install.log')
         if ($LASTEXITCODE -ne 0 -or
                 -not (Test-ManifestVersion $DshManifest $PinnedDshVersion) -or
                 -not (Test-Path -LiteralPath $DshBin -PathType Leaf) -or
                 -not (Test-Path -LiteralPath $PnpmVirtualStore -PathType Container)) {
-            throw "Installing Android's pinned DSH runtime failed: $PinnedDshVersion"
+            throw "Installing Android's pinned Agent Host runner failed: $AgentHostRunnerVersion"
         }
     }
-    $DshRuntimeLabel = "published:@deepseek-ai/dsh@$PinnedDshVersion"
+    $DshRuntimeLabel = "agent-host:$AgentHostRunnerVersion (DSH $PinnedDshVersion)"
+}
+
+Push-Location $DshWorkingDirectory
+try {
+    $AgentHostCapability = & $Node --input-type=module --eval `
+        "import { Session } from '@deepseek-ai/dsh-session'; process.stdout.write(typeof Session.prototype.appendIgnorable)"
+    if ($LASTEXITCODE -ne 0 -or $AgentHostCapability -ne 'function') {
+        throw "DSH runtime lacks Session.prototype.appendIgnorable: $DshRuntimeLabel"
+    }
+    if (-not $SourceDshRoot) {
+        Set-Content -NoNewline -LiteralPath $AgentHostMarker -Value $AgentHostRunnerVersion
+    }
+} finally {
+    Pop-Location
 }
 
 $PreviousDshHome = $env:DSH_HOME

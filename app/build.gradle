@@ -96,6 +96,10 @@ tasks.register('verifyRuntimePolicy') {
             'src/main/assets/native-host.cordis.patch.yml',
             'src/main/assets/dsh-native-host-0.0.1-rc.1.tgz',
             'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz',
+            'src/main/assets/agent-rp-host-runner-package.json',
+            'src/main/assets/agent-rp-host-runner-pnpm-lock.yaml',
+            'src/main/assets/agent-rp-host-runner-pnpm-workspace.yaml',
+            'src/main/assets/agent-rp-host-runner-dsh-session.patch',
             'src/main/assets/dsh-external-dsh-agent-rp-0.0.0-rc.243.tgz')
     doLast {
         def controller = file('src/main/java/com/deepseekharness/app/HarnessController.java').text
@@ -112,6 +116,12 @@ tasks.register('verifyRuntimePolicy') {
         }
         def agentRpManifest = new groovy.json.JsonSlurper().parse(agentRpManifests.first())
         def agentRpPatch = agentRpPatches.first().text
+        def agentHostManifest = new groovy.json.JsonSlurper()
+                .parse(file('src/main/assets/agent-rp-host-runner-package.json'))
+        def agentHostWorkspace = file(
+                'src/main/assets/agent-rp-host-runner-pnpm-workspace.yaml').text
+        def agentHostSessionPatch = file(
+                'src/main/assets/agent-rp-host-runner-dsh-session.patch').text
         def hostSchema = new groovy.json.JsonSlurper()
                 .parse(file('../protocol/native-host-v1.schema.json'))
         def hostPatch = file('src/main/assets/native-host.cordis.patch.yml').text
@@ -134,11 +144,21 @@ tasks.register('verifyRuntimePolicy') {
             throw new GradleException('RuntimeManifest must pin DSH 0.1.1-rc.2')
         }
         if (!runtimeManifest.contains('public static final String PNPM_VERSION = "11.19.0";')
-                || !controller.contains('pnpm add --dir ')
-                || !controller.contains('--config.auto-install-peers=true')
-                || !controller.contains('--allow-build=node-pty')
+                || !controller.contains('pnpm --dir ')
+                || !controller.contains('install --frozen-lockfile')
                 || !controller.contains('RuntimeManifest.DSH_RUNTIME_GUEST')) {
-            throw new GradleException('DSH runtime must use the pinned pnpm peer-aware installation path')
+            throw new GradleException('DSH runtime must use the pinned Agent Host installation path')
+        }
+        if (agentHostManifest.name != '@dsh-external/dsh-agent-rp-host-runner'
+                || agentHostManifest.version != '0.1.1-rc.2.1'
+                || agentHostManifest.dependencies['@deepseek-ai/dsh'] != '0.1.1-rc.2'
+                || !agentHostWorkspace.contains("'@deepseek-ai/dsh-session@0.1.1-rc.2': patches/@deepseek-ai__dsh-session@0.1.1-rc.2.patch")
+                || !agentHostSessionPatch.contains('appendIgnorable(type, data)')
+                || !controller.contains('Session.prototype.appendIgnorable')
+                || !controller.contains('AGENT_HOST_CAPABILITY_MARKER_GUEST')
+                || !runtimeManifest.contains('ed6f11dc2c1d7dd8c1dd7488a9615df93c5594c6')
+                || !runtimeManifest.contains('AGENT_HOST_RUNNER_VERSION = "0.1.1-rc.2.1"')) {
+            throw new GradleException('Android Agent Host runner lost its audited session-event capability')
         }
         if (runtimeManifest.contains('0.1.0-rc.6')) {
             throw new GradleException('RuntimeManifest still references DSH 0.1.0-rc.6')
@@ -220,7 +240,15 @@ tasks.register('verifyRuntimePolicy') {
                 'src/main/assets/dsh-native-host-http-0.0.1-rc.1.tgz':
                         '497f0af2dae417d0307e0002067e1e5557407a1fc432b1c3e34938f43a76bd92',
                 'src/main/assets/native-host.cordis.patch.yml':
-                        '60d1555ec9fef96f92e331c8530f3f35f35d945c942eb0e538de87c6dac38236'
+                        '60d1555ec9fef96f92e331c8530f3f35f35d945c942eb0e538de87c6dac38236',
+                'src/main/assets/agent-rp-host-runner-package.json':
+                        '0fd3a7b3e127254c41733e4619164137b5d1c11029dcd29167fa1aa437de6a1e',
+                'src/main/assets/agent-rp-host-runner-pnpm-lock.yaml':
+                        'fe58cb9a9c3bc065015f672bba763f10212d7e076a068811fccfd9a6da276428',
+                'src/main/assets/agent-rp-host-runner-pnpm-workspace.yaml':
+                        '8834158de154350cc1f98d6ea42767877df5090eaa8ac7046c1c0cfc795e4b2e',
+                'src/main/assets/agent-rp-host-runner-dsh-session.patch':
+                        'c66e309e5ebdf5831b340b390e8deb85bbc95c9c49745fdc10ce2c3aad35532b'
         ].each { path, expected ->
             def digest = java.security.MessageDigest.getInstance('SHA-256')
                     .digest(file(path).bytes).encodeHex().toString()

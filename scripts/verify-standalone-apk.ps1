@@ -54,6 +54,10 @@ try {
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_ASSET')",
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_HTTP_ASSET')",
             "assets/$(Read-RuntimeManifestString 'NATIVE_HOST_PATCH_ASSET')",
+            "assets/$(Read-RuntimeManifestString 'AGENT_HOST_PACKAGE_ASSET')",
+            "assets/$(Read-RuntimeManifestString 'AGENT_HOST_LOCK_ASSET')",
+            "assets/$(Read-RuntimeManifestString 'AGENT_HOST_WORKSPACE_ASSET')",
+            "assets/$(Read-RuntimeManifestString 'AGENT_HOST_SESSION_PATCH_ASSET')",
             "assets/$(Read-RuntimeManifestString 'AGENT_RP_ASSET')"
         )
         $missing = @($required | Where-Object { $_ -notin $entries })

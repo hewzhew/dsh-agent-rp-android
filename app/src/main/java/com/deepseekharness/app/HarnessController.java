@@ -470,7 +470,9 @@ public class HarnessController {
         return guestEntryExists("/usr/local/bin/dsh")
                 && RuntimeManifest.DSH_VERSION.equals(packageVersion(
                 RuntimeManifest.DSH_RUNTIME_GUEST
-                        + "/node_modules/@deepseek-ai/dsh/package.json"));
+                        + "/node_modules/@deepseek-ai/dsh/package.json"))
+                && guestTextMatches(RuntimeManifest.AGENT_HOST_CAPABILITY_MARKER_GUEST,
+                RuntimeManifest.AGENT_HOST_RUNNER_VERSION);
     }
 
     private String packageVersion(String guestManifestPath) {
@@ -482,8 +484,20 @@ public class HarnessController {
         return Files.exists(rootfsFileFromGuest(guestPath).toPath(), LinkOption.NOFOLLOW_LINKS);
     }
 
+    private boolean guestTextMatches(String guestPath, String expected) {
+        File file = rootfsFileFromGuest(guestPath);
+        if (!file.isFile()) return false;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new java.io.FileInputStream(file), StandardCharsets.UTF_8))) {
+            return expected.equals(reader.readLine());
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     private String stepCacheSignature() {
         return RuntimeManifest.PNPM_VERSION + "|" + RuntimeManifest.DSH_VERSION
+                + "|" + RuntimeManifest.AGENT_HOST_RUNNER_VERSION
                 + "|" + RuntimeManifest.AGENT_RP_PACKAGE_VERSION
                 + "|" + RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION;
     }
@@ -741,7 +755,7 @@ public class HarnessController {
         setProgress("Node.js 就绪", 89);
     }
 
-    /** ⑤ 安装清单固定的 deepseek-harness 版本。 */
+    /** ⑤ 安装清单固定的 DSH 与安全插件事件补丁。 */
     private void installHarness() throws Exception {
         requireRootfs();
         if (!pnpmExtrasReady()) {
@@ -765,27 +779,25 @@ public class HarnessController {
     private void installPinnedHarness() throws Exception {
         requireRootfs();
         requireTools();
+        stageAgentHostRunner();
         String runtime = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST);
         String packageRoot = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST
                 + "/node_modules/@deepseek-ai/dsh");
         String pnpmBin = shellQuote(RuntimeManifest.DSH_RUNTIME_GUEST
                 + "/node_modules/.bin/dsh");
-        setProgress("安装 DSH " + RuntimeManifest.DSH_VERSION, 91);
-        runStep("DSH 安装环境准备", 92,
+        String capabilityMarker = shellQuote(RuntimeManifest.AGENT_HOST_CAPABILITY_MARKER_GUEST);
+        setProgress("安装 Agent Host（DSH " + RuntimeManifest.DSH_VERSION + "）", 91);
+        runStep("Agent Host 安装环境准备", 92,
                 "printf 'registry=https://registry.npmmirror.com\\n' > /root/.npmrc; "
-                        + "mkdir -p " + runtime);
-        runStep("安装 " + RuntimeManifest.DSH_NPM_SPEC, 95,
-                "pnpm add --dir " + runtime + " --ignore-workspace --save-exact "
-                        + "--config.auto-install-peers=true --reporter=append-only "
-                        + "--allow-build=@deepseek-ai/dsh-subprocess-local "
-                        + "--allow-build=@google/genai --allow-build=koffi "
-                        + "--allow-build=node-pty --allow-build=protobufjs "
-                        + RuntimeManifest.DSH_NPM_SPEC + " 2>&1 | tail -35; "
+                        + "rm -rf " + runtime + "/node_modules; rm -f " + capabilityMarker);
+        runStep("安装 Agent Host runner " + RuntimeManifest.AGENT_HOST_RUNNER_VERSION, 95,
+                "pnpm --dir " + runtime + " install --frozen-lockfile "
+                        + "--reporter=append-only 2>&1 | tail -35; "
                         + "code=${PIPESTATUS[0]}; echo \">> pnpm 退出码: $code\"; "
                         + "if [ \"$code\" != 0 ]; then "
-                        + "echo 'DSH 安装失败，请重试或检查下载源'; exit 1; fi; "
+                        + "echo 'Agent Host 安装失败，请重试或检查下载源'; exit 1; fi; "
                         + "test -f " + packageRoot + "/package.json");
-        runStep("准备 node-pty 原生模块", 98,
+        runStep("验证 Agent Host 原生模块与插件事件能力", 98,
                 "node-gyp --version >/dev/null 2>&1 || npm install -g node-gyp --registry=https://registry.npmmirror.com 2>&1 | tail -2; " +
                 "npty_dir=$(find " + runtime + "/node_modules/.pnpm -maxdepth 4 -path '*/node-pty' -type d 2>/dev/null | head -1); " +
                 "if [ -z \"$npty_dir\" ]; then " +
@@ -800,9 +812,29 @@ public class HarnessController {
                 "test -f \"$npty_dir/prebuilds/linux-arm64/pty.node\") || exit 1; " +
                 "rm -f /usr/local/bin/dsh; ln -s " + pnpmBin + " /usr/local/bin/dsh; " +
                 "test \"$(dsh --version)\" = \"" + RuntimeManifest.DSH_VERSION + "\" || exit 1; " +
+                "capability=$(cd " + runtime + " && node --input-type=module --eval \"import { Session } from '@deepseek-ai/dsh-session'; process.stdout.write(typeof Session.prototype.appendIgnorable)\" 2>/dev/null); " +
+                "if [ \"$capability\" != function ]; then echo 'Agent Host 缺少安全插件事件能力'; exit 1; fi; " +
+                "printf '%s\\n' " + shellQuote(RuntimeManifest.AGENT_HOST_RUNNER_VERSION)
+                        + " > " + capabilityMarker + "; " +
                 "rm -rf /usr/local/lib/node_modules/@deepseek-ai/dsh; " +
-                "echo 'pty.node 已就绪，DSH 安装完成'");
-        setProgress("DSH " + RuntimeManifest.DSH_VERSION + " 安装完成", 100);
+                "echo 'pty.node 与安全插件事件能力已就绪，Agent Host 安装完成'");
+        setProgress("Agent Host " + RuntimeManifest.AGENT_HOST_RUNNER_VERSION + " 安装完成", 100);
+    }
+
+    /** Stage the lockfile and audited session patch that define the Android Agent Host. */
+    private void stageAgentHostRunner() throws Exception {
+        stagePinnedAsset(RuntimeManifest.AGENT_HOST_PACKAGE_ASSET,
+                RuntimeManifest.AGENT_HOST_PACKAGE_GUEST,
+                RuntimeManifest.AGENT_HOST_PACKAGE_SHA256, "Agent Host package manifest");
+        stagePinnedAsset(RuntimeManifest.AGENT_HOST_LOCK_ASSET,
+                RuntimeManifest.AGENT_HOST_LOCK_GUEST,
+                RuntimeManifest.AGENT_HOST_LOCK_SHA256, "Agent Host lockfile");
+        stagePinnedAsset(RuntimeManifest.AGENT_HOST_WORKSPACE_ASSET,
+                RuntimeManifest.AGENT_HOST_WORKSPACE_GUEST,
+                RuntimeManifest.AGENT_HOST_WORKSPACE_SHA256, "Agent Host workspace policy");
+        stagePinnedAsset(RuntimeManifest.AGENT_HOST_SESSION_PATCH_ASSET,
+                RuntimeManifest.AGENT_HOST_SESSION_PATCH_GUEST,
+                RuntimeManifest.AGENT_HOST_SESSION_PATCH_SHA256, "Agent Host session patch");
     }
 
     /** 安装 Native Host Service Definition、loopback provider 与组合 patch。 */
@@ -1194,7 +1226,7 @@ public class HarnessController {
         if (port != 3080) opts += " --port " + port;
         return "if command -v dsh >/dev/null 2>&1 && test -f \"$(command -v dsh)\"; then "
                 + "exec dsh web" + opts + " > ~/dsh-web.log 2>&1; "
-                + "else echo '[DSHA] 固定版本 DSH 不可用，请到分步安装页重装 ⑤ deepseek-harness'; exit 1; fi";
+                + "else echo '[DSHA] 固定版本 Agent Host 不可用，请到分步安装页重装 ⑤ Agent Host'; exit 1; fi";
     }
 
     private String statusCommand() {
@@ -1463,6 +1495,7 @@ public class HarnessController {
                 .append("node=").append(RuntimeManifest.NODE_VERSION).append('\n')
                 .append("pnpm=").append(RuntimeManifest.PNPM_VERSION).append('\n')
                 .append("dsh=").append(RuntimeManifest.DSH_VERSION).append('\n')
+                .append("agent_host=").append(RuntimeManifest.AGENT_HOST_RUNNER_VERSION).append('\n')
                 .append("agent_rp=").append(RuntimeManifest.AGENT_RP_PACKAGE_VERSION)
                 .append(" commit ").append(RuntimeManifest.AGENT_RP_COMMIT.substring(0, 7)).append('\n')
                 .append("native_host=").append(RuntimeManifest.NATIVE_HOST_PACKAGE_VERSION).append('\n')

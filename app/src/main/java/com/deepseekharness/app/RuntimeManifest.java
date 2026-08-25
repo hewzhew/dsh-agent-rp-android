@@ -14,8 +14,36 @@ public final class RuntimeManifest {
     public static final String PNPM_VERSION = "11.19.0";
 
     public static final String DSH_VERSION = "0.1.1-rc.2";
-    public static final String DSH_NPM_SPEC = "@deepseek-ai/dsh@" + DSH_VERSION;
     public static final String DSH_RUNTIME_GUEST = "/root/.dsha/runtime/dsh";
+    public static final String AGENT_HOST_RUNNER_VERSION = "0.1.1-rc.2.1";
+    public static final String AGENT_HOST_SOURCE_COMMIT =
+            "ed6f11dc2c1d7dd8c1dd7488a9615df93c5594c6";
+    public static final String AGENT_HOST_PACKAGE_ASSET =
+            "agent-rp-host-runner-package.json";
+    public static final String AGENT_HOST_PACKAGE_SHA256 =
+            "0fd3a7b3e127254c41733e4619164137b5d1c11029dcd29167fa1aa437de6a1e";
+    public static final String AGENT_HOST_LOCK_ASSET =
+            "agent-rp-host-runner-pnpm-lock.yaml";
+    public static final String AGENT_HOST_LOCK_SHA256 =
+            "fe58cb9a9c3bc065015f672bba763f10212d7e076a068811fccfd9a6da276428";
+    public static final String AGENT_HOST_WORKSPACE_ASSET =
+            "agent-rp-host-runner-pnpm-workspace.yaml";
+    public static final String AGENT_HOST_WORKSPACE_SHA256 =
+            "8834158de154350cc1f98d6ea42767877df5090eaa8ac7046c1c0cfc795e4b2e";
+    public static final String AGENT_HOST_SESSION_PATCH_ASSET =
+            "agent-rp-host-runner-dsh-session.patch";
+    public static final String AGENT_HOST_SESSION_PATCH_SHA256 =
+            "c66e309e5ebdf5831b340b390e8deb85bbc95c9c49745fdc10ce2c3aad35532b";
+    public static final String AGENT_HOST_PACKAGE_GUEST =
+            DSH_RUNTIME_GUEST + "/package.json";
+    public static final String AGENT_HOST_LOCK_GUEST =
+            DSH_RUNTIME_GUEST + "/pnpm-lock.yaml";
+    public static final String AGENT_HOST_WORKSPACE_GUEST =
+            DSH_RUNTIME_GUEST + "/pnpm-workspace.yaml";
+    public static final String AGENT_HOST_SESSION_PATCH_GUEST = DSH_RUNTIME_GUEST
+            + "/patches/@deepseek-ai__dsh-session@0.1.1-rc.2.patch";
+    public static final String AGENT_HOST_CAPABILITY_MARKER_GUEST =
+            DSH_RUNTIME_GUEST + "/.agent-rp-host-capability";
     public static final String NATIVE_HOST_SOURCE_COMMIT =
             "68b3830f20d2066f28359a20c050266b0941bdf4";
     public static final String NATIVE_HOST_PACKAGE_VERSION = "0.0.1-rc.1";
