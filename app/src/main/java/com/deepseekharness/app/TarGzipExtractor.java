@@ -82,8 +82,6 @@ public final class TarGzipExtractor {
                     }
                 }
 
-                File out = new File(dest, name);
-
                 // 防御：条目名非法 = 预构建包损坏（下载被墙/截断的假包），直接报错
                 // 而不是用乱码路径创建文件（否则会抛 FileNotFoundException: <乱码路径>）
                 if (name == null || name.isEmpty() || name.startsWith("/")
@@ -92,6 +90,7 @@ public final class TarGzipExtractor {
                     throw new IOException("预构建包损坏（非法文件条目: " + safeName(name)
                             + "），请重新下载或改用「直连源码构建」");
                 }
+                File out = new File(dest, name);
 
                 switch (type) {
                     case '0':
@@ -105,17 +104,22 @@ public final class TarGzipExtractor {
                         break;
                     case '2':
                         out.getParentFile().mkdirs();
-                        try {
-                            Os.symlink(linkname, out.getAbsolutePath());
-                        } catch (Throwable ignored) {
+                        if (safeLinkTarget(dest, out, linkname, false) != null) {
+                            try {
+                                Os.symlink(linkname, out.getAbsolutePath());
+                            } catch (Throwable ignored) {
+                            }
                         }
                         skipPadding(gz, size);
                         break;
                     case '1':
                         out.getParentFile().mkdirs();
-                        try {
-                            Os.link(new File(dest, linkname).getAbsolutePath(), out.getAbsolutePath());
-                        } catch (Throwable ignored) {
+                        File hardLinkTarget = safeLinkTarget(dest, out, linkname, true);
+                        if (hardLinkTarget != null) {
+                            try {
+                                Os.link(hardLinkTarget.getAbsolutePath(), out.getAbsolutePath());
+                            } catch (Throwable ignored) {
+                            }
                         }
                         skipPadding(gz, size);
                         break;
@@ -125,6 +129,26 @@ public final class TarGzipExtractor {
                         break;
                 }
             }
+        }
+    }
+
+    /**
+     * Resolve a link target only when its archive semantics keep it below the
+     * extraction directory. Tar hard-link names are relative to the archive
+     * root; symbolic-link names are relative to the link's parent directory.
+     */
+    static File safeLinkTarget(File dest, File out, String linkname, boolean hardLink) {
+        if (linkname == null || linkname.isEmpty() || linkname.indexOf('\0') >= 0) return null;
+        try {
+            java.nio.file.Path root = dest.toPath().toAbsolutePath().normalize();
+            java.nio.file.Path base = hardLink || out.getParentFile() == null
+                    ? root
+                    : out.getParentFile().toPath().toAbsolutePath().normalize();
+            java.nio.file.Path candidate = base.resolve(linkname).normalize();
+            if (!candidate.startsWith(root)) return null;
+            return candidate.toFile();
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 
